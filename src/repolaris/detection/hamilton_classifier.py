@@ -24,6 +24,16 @@ from repolaris.detection.classifier import (
 )
 
 
+def _to_unit_vector(arr: np.ndarray) -> np.ndarray:
+    """Returns zero-mean L2-normalized float32 vector for fast Pearson dot-product correlation."""
+    v = np.asarray(arr, dtype=np.float32)
+    v = v - float(np.mean(v))
+    nrm = float(np.linalg.norm(v))
+    if nrm > 1e-6:
+        return v / nrm
+    return np.zeros_like(v, dtype=np.float32)
+
+
 @dataclass
 class MorphologyTemplate:
     """A running heartbeat morphology template cluster."""
@@ -34,6 +44,11 @@ class MorphologyTemplate:
     mean_width_ms: float = 85.0
     mean_amplitude_mv: float = 1.0
     last_seen_beat_idx: int = 0
+    unit_waveform: np.ndarray | None = None
+
+    def __post_init__(self) -> None:
+        if self.unit_waveform is None:
+            self.unit_waveform = _to_unit_vector(self.waveform)
 
 
 class HamiltonBeatClassifier:
@@ -173,12 +188,13 @@ class HamiltonBeatClassifier:
             dom_tmpl = self._update_dominant_template()
             dom_width_ms = dom_tmpl.mean_width_ms if dom_tmpl is not None else 100.0
 
+            unit_slice = _to_unit_vector(norm_slice)
             best_match_tmpl: MorphologyTemplate | None = None
             best_corr = -1.0
 
             for tmpl in self.templates:
-                if len(tmpl.waveform) == len(norm_slice):
-                    corr = float(np.corrcoef(tmpl.waveform, norm_slice)[0, 1])
+                if tmpl.unit_waveform is not None and len(tmpl.unit_waveform) == len(unit_slice):
+                    corr = float(np.dot(tmpl.unit_waveform, unit_slice))
                     if corr > best_corr:
                         best_corr = corr
                         best_match_tmpl = tmpl
@@ -215,6 +231,7 @@ class HamiltonBeatClassifier:
                             (1.0 - self.adaptation_rate) * best_match_tmpl.waveform
                             + self.adaptation_rate * norm_slice
                         )
+                        best_match_tmpl.unit_waveform = _to_unit_vector(best_match_tmpl.waveform)
                         best_match_tmpl.mean_width_ms = (
                             (1.0 - self.adaptation_rate) * best_match_tmpl.mean_width_ms
                             + self.adaptation_rate * qrs_dur_ms
@@ -231,8 +248,8 @@ class HamiltonBeatClassifier:
                     confidence = 0.85
                     rationale = "Hamilton OSEA: Seeded initial dominant morphology template"
                 elif is_irregular_rhythm:
-                    # Hamilton 2002 Sec. 3.5-3.6: irregular/AFib rhythms require relative widening or severe divergence
-                    if is_relatively_wide or best_corr < 0.45:
+                    # Hamilton 2002 Sec. 3.5-3.6: irregular/AFib rhythms require relative widening or premature divergence
+                    if (is_relatively_wide and best_corr < 0.75) or (is_premature and best_corr < 0.55) or best_corr < 0.35:
                         b_class = BeatClass.PVC
                         confidence = 0.88 if is_relatively_wide else 0.84
                         rationale = (
@@ -243,14 +260,14 @@ class HamiltonBeatClassifier:
                         b_class = BeatClass.NORMAL
                         confidence = 0.82
                         rationale = f"Hamilton OSEA: AFib-gated morphology drift cluster (r={best_corr:.2f})"
-                elif is_premature and (is_wide or best_corr < 0.70):
+                elif is_premature and (is_wide or best_corr < 0.62):
                     b_class = BeatClass.PVC
                     confidence = 0.94 if is_compensatory else 0.88
                     rationale = (
                         f"Hamilton OSEA: Premature ectopic (pre-RR {pre_ratio:.2f}) "
                         f"with morph deviation (r={best_corr:.2f}, QRS={qrs_dur_ms:.1f}ms)"
                     )
-                elif is_wide and len(self.templates) > 0 and best_corr < 0.70:
+                elif is_relatively_wide and best_corr < 0.65:
                     b_class = BeatClass.PVC
                     confidence = 0.85
                     rationale = f"Hamilton OSEA: Wide QRS ({qrs_dur_ms:.1f}ms) with divergent morphology (r={best_corr:.2f})"
@@ -261,7 +278,15 @@ class HamiltonBeatClassifier:
 
                 if len(self.templates) >= self.max_templates:
                     recent_counts = Counter(self.recent_template_ids)
-                    evictable = [t for t in self.templates if t.template_id != self.dominant_template_id]
+                    normal_sorted = sorted(
+                        (t for t in self.templates if t.beat_class == BeatClass.NORMAL),
+                        key=lambda t: (recent_counts.get(t.template_id, 0), t.count),
+                        reverse=True,
+                    )
+                    pinned_ids = {self.dominant_template_id} | {t.template_id for t in normal_sorted[:2]}
+                    evictable = [t for t in self.templates if t.template_id not in pinned_ids]
+                    if not evictable:
+                        evictable = [t for t in self.templates if t.template_id != self.dominant_template_id]
                     if evictable:
                         victim = min(
                             evictable,

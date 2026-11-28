@@ -685,3 +685,85 @@ def test_hamilton_empty_chunk_reset_state_isolation() -> None:
     assert len(clf.recent_rr_irregular) == 0
     assert clf._next_template_id == 0
     assert clf._global_beat_idx == 0
+
+
+def test_v0914_adaptive_low_amplitude_floor_and_flatline_safety() -> None:
+    """H1: Low-amplitude clinical ECG (~0.10 mV) recovers beats while flatline (<0.04 mV) returns 0."""
+    from repolaris.detection.qrs import detect_r_peaks
+
+    fs = 250.0
+    n = int(12.0 * fs)
+    sig = np.zeros(n, dtype=np.float64)
+    # 12 beats at 1.0 s spacing with 0.10 mV amplitude (below fixed 0.15 mV floor)
+    t_idx = np.arange(n)
+    for sec in range(1, 12):
+        center = int(sec * fs)
+        sig += 0.10 * np.exp(-0.5 * ((t_idx - center) / (0.012 * fs)) ** 2)
+    peaks = detect_r_peaks(sig, fs=fs)
+    assert len(peaks) >= 10, f"Expected >=10 beats on 0.10 mV ECG, got {len(peaks)}"
+
+    rng = np.random.default_rng(42)
+    flat_noise = rng.normal(0.0, 0.004, size=n)  # ~0.025 mV p2p flatline noise
+    flat_peaks = detect_r_peaks(flat_noise, fs=fs)
+    assert len(flat_peaks) == 0, f"Expected 0 beats on flatline noise, got {len(flat_peaks)}"
+
+
+def test_v0914_multilead_qrs_consensus_rejects_single_lead_artifact() -> None:
+    """H2: 12-lead QRS consensus fusion suppresses single-lead artifact bursts."""
+    from repolaris.detection.pipeline import analyze_ecg
+    from repolaris.api import StudyAPI
+
+    fs = 250.0
+    _, base, _ = StudyAPI.generate_demo_study(duration_sec=10.0, fs=fs, heart_rate_bpm=72.0)
+    leads = {f"L{i}": base.copy() for i in range(12)}
+    # Inject dense false spikes onto Lead 0 only
+    rng = np.random.default_rng(7)
+    leads["L0"] = base.copy()
+    for pos in range(50, len(base) - 50, 90):
+        leads["L0"][pos : pos + 3] += 2.5
+    leads["L0"] += rng.normal(0.0, 0.02, size=len(base))
+    res = analyze_ecg(leads["L0"], fs=fs, multi_lead_signals=leads, lead_names=list(leads.keys()))
+    assert 9 <= len(res["r_peaks"]) <= 15, f"Consensus should reject single-lead spikes, got {len(res['r_peaks'])}"
+
+
+def test_v0914_hamilton_unit_norm_correlation_and_top2_normal_pinning() -> None:
+    """H3 + Speed: Unit-norm dot product matches np.corrcoef and top-2 NORMAL templates survive LRU eviction."""
+    from repolaris.detection.hamilton_classifier import HamiltonBeatClassifier, MorphologyTemplate, _to_unit_vector
+    from repolaris.detection.classifier import BeatClass
+
+    rng = np.random.default_rng(123)
+    a = rng.normal(size=40).astype(np.float32)
+    b = rng.normal(size=40).astype(np.float32)
+    dot_r = float(np.dot(_to_unit_vector(a), _to_unit_vector(b)))
+    np_r = float(np.corrcoef(a, b)[0, 1])
+    assert abs(dot_r - np_r) < 1e-5
+
+    clf = HamiltonBeatClassifier(fs=250.0, max_templates=4)
+    # Seed 2 high-count NORMAL templates + 2 low-count PVC templates
+    clf.templates = [
+        MorphologyTemplate(0, BeatClass.NORMAL, a, count=500, last_seen_beat_idx=10),
+        MorphologyTemplate(1, BeatClass.NORMAL, b, count=400, last_seen_beat_idx=11),
+        MorphologyTemplate(2, BeatClass.PVC, rng.normal(size=40).astype(np.float32), count=2, last_seen_beat_idx=5),
+        MorphologyTemplate(3, BeatClass.PVC, rng.normal(size=40).astype(np.float32), count=3, last_seen_beat_idx=6),
+    ]
+    clf.dominant_template_id = 0
+    clf._next_template_id = 4
+    # Trigger classification of a novel beat to force eviction
+    sig = np.zeros(2500, dtype=np.float32)
+    sig[500] = 2.0
+    clf.classify_recording(sig, np.array([500]), reset_state=False)
+    remaining_ids = {t.template_id for t in clf.templates}
+    assert 0 in remaining_ids and 1 in remaining_ids, f"Top-2 NORMAL templates should be pinned, got {remaining_ids}"
+
+
+def test_v0914_bounded_streaming_annotation_manager() -> None:
+    """H4: _build_annotation_manager caps ectopic and normal annotations on BeatArrayProxy."""
+    from repolaris.detection.pipeline import BEAT_DTYPE, BeatArrayProxy, _build_annotation_manager
+
+    arr = np.zeros(12000, dtype=BEAT_DTYPE)
+    arr["r_peak_sample"] = np.arange(12000) * 100
+    arr["beat_class_code"][:6000] = 0  # NORMAL
+    arr["beat_class_code"][6000:] = 2  # PVC
+    proxy = BeatArrayProxy(arr, fs=250.0, lead_names=["II"], as_classified=True)
+    mgr = _build_annotation_manager(proxy, author="TEST", max_normal_annotations=200, max_ectopic_annotations=300)
+    assert len(mgr.annotations) == 500

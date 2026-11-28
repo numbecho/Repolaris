@@ -79,13 +79,33 @@ def _apply_adaptive_threshold_and_t_guard(
     hard_ref_samples = max(1, int(round((refractory_ms / 1000.0) * fs)))
     rad40 = max(1, int(round(0.040 * fs)))
 
+    effective_min_amp_mv = float(min_qrs_amp_mv)
+    if signal is not None and effective_min_amp_mv > 0.0 and n_samples >= 4:
+        block_len = max(4, int(round(2.0 * fs)))
+        n_blocks = max(1, n_samples // block_len)
+        sample_blocks = min(30, n_blocks)
+        step = max(1, n_blocks // sample_blocks)
+        ptps: list[float] = []
+        for bi in range(0, n_blocks, step):
+            seg = signal[bi * block_len : min(n_samples, (bi + 1) * block_len)]
+            if seg.size >= 4:
+                seg_clean = seg[np.isfinite(seg)]
+                if seg_clean.size >= 4:
+                    ptps.append(float(np.max(seg_clean) - np.min(seg_clean)))
+        if ptps:
+            p75_p2p = float(np.percentile(ptps, 75))
+            # Scale down floor only on genuinely low-amplitude ECGs (0.045..0.40 mV);
+            # keep full 0.15 mV EC13 floor on normal-gain ECGs and pure flatlines (<0.045 mV).
+            if 0.045 <= p75_p2p < 0.40:
+                effective_min_amp_mv = max(0.035, min(effective_min_amp_mv, 0.35 * p75_p2p))
+
     def _passes_amp_floor(sample_idx: int) -> bool:
-        if signal is None or min_qrs_amp_mv <= 0.0:
+        if signal is None or effective_min_amp_mv <= 0.0:
             return True
         win = signal[max(0, sample_idx - rad40) : min(n_samples, sample_idx + rad40 + 1)]
         if win.size == 0:
             return False
-        return float(np.max(win) - np.min(win)) >= min_qrs_amp_mv
+        return float(np.max(win) - np.min(win)) >= effective_min_amp_mv
 
     # Refractory-separated peak seeding over initial <=4s window (immune to both single spikes and MAD-clipping)
     init_n = min(n_samples, max(10, int(round(4.0 * fs))))

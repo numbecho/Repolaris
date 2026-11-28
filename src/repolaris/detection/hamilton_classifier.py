@@ -250,7 +250,7 @@ class HamiltonBeatClassifier:
                         f"Hamilton OSEA: Premature ectopic (pre-RR {pre_ratio:.2f}) "
                         f"with morph deviation (r={best_corr:.2f}, QRS={qrs_dur_ms:.1f}ms)"
                     )
-                elif is_wide and best_corr < 0.70:
+                elif is_wide and len(self.templates) > 0 and best_corr < 0.70:
                     b_class = BeatClass.PVC
                     confidence = 0.85
                     rationale = f"Hamilton OSEA: Wide QRS ({qrs_dur_ms:.1f}ms) with divergent morphology (r={best_corr:.2f})"

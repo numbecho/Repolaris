@@ -23,6 +23,9 @@ Coordinates end-to-end processing of electrocardiogram recordings:
 
 from __future__ import annotations
 
+import ctypes
+import gc
+
 import contextlib
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
@@ -386,16 +389,44 @@ def _build_annotation_manager(
     classified_beats: Sequence[ClassifiedBeat],
     author: str = "AI_DETECTOR",
     max_normal_annotations: int = 5000,
+    max_ectopic_annotations: int = 5000,
 ) -> AnnotationManager:
-    """Populates a sparse AnnotationManager from classified beats."""
+    """Populates a bounded sparse AnnotationManager without materializing 200k+ streaming dataclasses."""
     mgr = AnnotationManager()
+    if isinstance(classified_beats, BeatArrayProxy):
+        arr = classified_beats._arr
+        fs = classified_beats._fs
+        normal_mask = (arr["beat_class_code"] == 0) & (arr["rhythm_code"] == 0)
+        norm_idx = np.flatnonzero(normal_mask)[:max_normal_annotations]
+        ect_idx = np.flatnonzero(~normal_mask)[:max_ectopic_annotations]
+        keep_idx = np.sort(np.concatenate((norm_idx, ect_idx)))
+        for idx_i in keep_idx:
+            row = arr[int(idx_i)]
+            bc = _BEAT_CLASSES[int(row["beat_class_code"])].value
+            rp = _RHYTHM_PATTERNS[int(row["rhythm_code"])].value
+            r_samp = int(row["r_peak_sample"])
+            mgr.add_annotation(
+                sample=r_samp,
+                timestamp_sec=float(r_samp / fs) if fs > 0 else 0.0,
+                label=bc,
+                sublabel=rp if rp != "NSR" else "",
+                author=author,
+                notes="Hamilton OSEA stream",
+            )
+        return mgr
+
     normal_count = 0
+    ectopic_count = 0
     for cb in classified_beats:
         is_normal = cb.beat_class == BeatClass.NORMAL and cb.rhythm_pattern == RhythmPattern.NORMAL_SINUS
         if is_normal:
             if normal_count >= max_normal_annotations:
                 continue
             normal_count += 1
+        else:
+            if ectopic_count >= max_ectopic_annotations:
+                continue
+            ectopic_count += 1
         mgr.add_annotation(
             sample=cb.r_peak_sample,
             timestamp_sec=cb.time_sec,
@@ -451,6 +482,7 @@ def analyze_ecg(
     lead_names: list[str] | None = None,
     metadata: dict[str, Any] | None = None,
     auto_select_lead: bool = False,
+    hamilton_clf: HamiltonBeatClassifier | None = None,
 ) -> dict[str, Any]:
     """Executes the master diagnostic analysis pipeline on a raw ECG signal."""
     if config is None:
@@ -515,10 +547,86 @@ def analyze_ecg(
 
     if progress_callback:
         progress_callback(0.40, "Detecting QRS complexes, R-peaks, and high-rate pacing spikes...")
-    r_peaks = (
-        np.array([], dtype=int)
-        if is_flatline
-        else detect_r_peaks(
+    if is_flatline:
+        r_peaks = np.array([], dtype=int)
+    elif (
+        conditioned_cache is not None
+        and lead_voting is not None
+        and len(conditioned_cache) >= 6
+    ):
+        # Multi-lead QRS consensus fusion across top-5 SQI leads (eliminates single-lead artifact FPs on 12-lead ECGs)
+        per_lead_sqi = lead_voting.get("per_lead") or {}
+        ranked_leads = sorted(
+            conditioned_cache.keys(),
+            key=lambda k: (
+                1 if bool(per_lead_sqi.get(k, {}).get("passed_absolute_gate", False)) else 0,
+                float(per_lead_sqi.get(k, {}).get("composite_score", 0.0)),
+            ),
+            reverse=True,
+        )
+        top_leads = ranked_leads[:5]
+        if qrs_lead is not None and qrs_lead in conditioned_cache and qrs_lead not in top_leads:
+            top_leads = [qrs_lead] + top_leads[:4]
+        backend_name = getattr(config.detection_cfg, "qrs_backend", "adaptive_derivative")
+        t_slope = getattr(config.detection_cfg, "t_wave_slope_ratio", 0.50)
+        ref_ms = config.detection_cfg.refractory_period_ms
+        per_lead_peaks: list[np.ndarray] = []
+        primary_peaks = np.array([], dtype=int)
+        for idx_l, lk in enumerate(top_leads):
+            pk = detect_r_peaks(
+                conditioned_cache[lk],
+                fs,
+                ref_ms,
+                backend=backend_name,
+                t_wave_slope_ratio=t_slope,
+                diagnostics_out=(
+                    qrs_diag if (idx_l == 0 and getattr(config.detection_cfg, "collect_diagnostics", False)) else None
+                ),
+            )
+            if idx_l == 0:
+                primary_peaks = pk
+            if len(pk) > 0:
+                per_lead_peaks.append(pk)
+        if len(per_lead_peaks) >= 3:
+            tol_samp = max(1, int(round(0.060 * fs)))
+            min_votes = (len(per_lead_peaks) // 2) + 1  # majority quorum (e.g., 3 of 5)
+            all_cands = np.sort(np.concatenate(per_lead_peaks))
+            fused: list[int] = []
+            cluster: list[int] = [int(all_cands[0])]
+            for s_val in all_cands[1:]:
+                if int(s_val) - cluster[-1] <= tol_samp:
+                    cluster.append(int(s_val))
+                else:
+                    # Count distinct leads supporting this cluster
+                    c_med = int(round(float(np.median(cluster))))
+                    votes = sum(
+                        1
+                        for arr_p in per_lead_peaks
+                        if np.any(np.abs(arr_p - c_med) <= tol_samp)
+                    )
+                    if votes >= min_votes:
+                        fused.append(c_med)
+                    cluster = [int(s_val)]
+            if cluster:
+                c_med = int(round(float(np.median(cluster))))
+                votes = sum(
+                    1
+                    for arr_p in per_lead_peaks
+                    if np.any(np.abs(arr_p - c_med) <= tol_samp)
+                )
+                if votes >= min_votes:
+                    fused.append(c_med)
+            # Enforce refractory spacing and refine to primary clean_signal polarity
+            hard_ref = max(1, int(round((ref_ms / 1000.0) * fs)))
+            spaced: list[int] = []
+            for fp in fused:
+                if not spaced or (fp - spaced[-1]) >= hard_ref:
+                    spaced.append(fp)
+            r_peaks = _refine_r_peaks_polarity_locked(clean_signal, spaced, fs) if spaced else primary_peaks
+        else:
+            r_peaks = primary_peaks
+    else:
+        r_peaks = detect_r_peaks(
             clean_signal,
             fs,
             config.detection_cfg.refractory_period_ms,
@@ -526,7 +634,6 @@ def analyze_ecg(
             t_wave_slope_ratio=getattr(config.detection_cfg, "t_wave_slope_ratio", 0.50),
             diagnostics_out=qrs_diag if getattr(config.detection_cfg, "collect_diagnostics", False) else None,
         )
-    )
 
     if (
         auto_select_lead
@@ -658,12 +765,14 @@ def analyze_ecg(
         t_ends=t_ends_arr,
         fs=fs,
     )
-    hamilton_clf = HamiltonBeatClassifier(fs=fs)
-    hamilton_beats, hamilton_summary = hamilton_clf.classify_recording(
+    reuse_hamilton = hamilton_clf is not None
+    active_hamilton = hamilton_clf if reuse_hamilton else HamiltonBeatClassifier(fs=fs)
+    hamilton_beats, hamilton_summary = active_hamilton.classify_recording(
         signal=clean_signal,
         r_peaks=r_peaks,
         q_onsets=q_onsets_arr,
         t_ends=t_ends_arr,
+        reset_state=not reuse_hamilton,
     )
     ectopic_summary["template_cluster_count"] = hamilton_summary.get("template_cluster_count", 1)
     ectopic_summary["af_stabilized"] = hamilton_summary.get("af_stabilized", False)
@@ -918,6 +1027,9 @@ def analyze_ecg_stream(
 
     active_lead_idx = 0
     consec_bad_chunks = 0
+    stream_hamilton_clf: HamiltonBeatClassifier | None = None
+    stream_hamilton_lead: int | None = None
+    stream_hamilton_fs: float | None = None
     lead_names_list: list[str] = []
 
     for ch in chunk_iter:
@@ -982,17 +1094,31 @@ def analyze_ecg_stream(
         else:
             sig_1d = sig_win[0] if (isinstance(sig_win, np.ndarray) and sig_win.ndim == 2) else sig_win
 
-        res_win = analyze_ecg(sig_1d, fs=actual_fs, config=config, metadata=stream_meta)
+        if (
+            stream_hamilton_clf is None
+            or stream_hamilton_lead != active_lead_idx
+            or stream_hamilton_fs != actual_fs
+        ):
+            stream_hamilton_clf = HamiltonBeatClassifier(fs=actual_fs)
+            stream_hamilton_lead = active_lead_idx
+            stream_hamilton_fs = actual_fs
+        res_win = analyze_ecg(
+            sig_1d,
+            fs=actual_fs,
+            config=config,
+            metadata=stream_meta,
+            hamilton_clf=stream_hamilton_clf,
+        )
         if preview_signal is None:
-            preview_signal = res_win["clean_signal"][: min(len(res_win["clean_signal"]), int(actual_fs * 30))]
+            preview_signal = res_win["clean_signal"][: min(len(res_win["clean_signal"]), int(actual_fs * 30))].copy()
         if first_t_morph is None and isinstance(res_win.get("t_morphology"), dict):
             first_t_morph = dict(res_win["t_morphology"])
         sqi_list.append(res_win["sqi"])
         if res_win.get("twa"):
             twa_list.append(res_win["twa"])
-        if res_win.get("edr") and res_win["edr"].get("valid"):
+        if not edr_list and res_win.get("edr") and res_win["edr"].get("valid"):
             edr_list.append(res_win["edr"])
-        if res_win.get("p_wave"):
+        if not p_wave_list and res_win.get("p_wave"):
             p_wave_list.append(res_win["p_wave"])
         pm_win = res_win.get("pacemaker") or {}
         for sp in pm_win.get("spike_samples", []):
@@ -1046,8 +1172,13 @@ def analyze_ecg_stream(
 
                 last_r_peak = global_r
                 n_beats_total += 1
+        del res_win
 
     beat_arr = np.ascontiguousarray(beat_buf[:n_beats_total])
+    del beat_buf
+    gc.collect()
+    with contextlib.suppress(Exception):
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
     if n_beats_total > 0:
         _apply_stream_rhythm_patterns(beat_arr)
 
@@ -1227,6 +1358,17 @@ def analyze_ecg_stream(
             key=lambda d: float(d.get("mma", {}).get("max_v_mma_uv", 0.0)),
         )
 
+    del stream_rr_arr, stream_qt_arr, non_paced_classes, sqi_list, twa_list
+    events_dicts = [ev.to_dict() for ev in events]
+    del events
+    af_dict = af_report.to_dict()
+    del af_report
+    trends_dict = trends_report.to_dict()
+    del trends_report
+    gc.collect()
+    with contextlib.suppress(Exception):
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+
     return {
         "fs": actual_fs,
         "metadata": stream_meta,
@@ -1236,7 +1378,7 @@ def analyze_ecg_stream(
         "classified_beats": all_classified,
         "ectopic_summary": ectopic_summary,
         "annotations": annotation_mgr,
-        "events": [ev.to_dict() for ev in events],
+        "events": events_dicts,
         "summary": summary,
         "qtvi": qtvi_score,
         "stv_qt": stv_qt_metrics,
@@ -1257,8 +1399,8 @@ def analyze_ecg_stream(
         "twa": peak_twa,
         "hysteresis": hysteresis_metrics,
         "dispersion": None,
-        "af_report": af_report.to_dict(),
-        "trends": trends_report.to_dict(),
+        "af_report": af_dict,
+        "trends": trends_dict,
         "streamed": True,
         "total_duration_sec": rec_dur,
     }

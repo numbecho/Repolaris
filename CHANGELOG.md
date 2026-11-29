@@ -1,16 +1,54 @@
 # Changelog
 
-## [0.9.10] - 2026-11-24
-
-### Fixed
-- **True Out-of-Core WFDB Streaming (`wfdb_reader.py`, `ecg_loader.py`):** Added `iter_wfdb_chunks_format16()` using direct `seek`/`read` per 5-minute window, eliminating full-file RAM loads on >250 MB Holter `.dat` files and cutting peak RSS on `butqdb/105001_ECG` from 2,332.4 MB to 1,146.0 MB.
-- **3D T-Wave SVD Crash Guard (`t_morphology.py`):** Filtered non-ECG channels (`Resp`, `SpO2`, `ACC`, `PLETH`, `ABP`, `EEG`, `EOG`, `EMG`) prior to SVD and added finite-value + max-abs rescale `LinAlgError` fallback, resolving all 8 `apnea-ecg` `*r` crashes.
-- **EC57 Annotation-Span Clipping (`ec57.py`):** Clipped test beat detections to `[first_ref - tol, last_ref + tol]` by default so unannotated Holter tails are not scored as false positives (lifting `ltafdb/117` from 55.1% to 99.87% +P).
-
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.9.14] - 2026-11-29 — H1–H4 Remediation & Vectorized Template Matching
+
+### Changed
+- **Adaptive Low-Amplitude QRS Floor (`detection/qrs.py`)**: Scales the detection floor down to `max(0.035, 0.35 * p75_p2p)` when `0.045 <= p75_p2p < 0.40 mV`, preserving the `0.15 mV` EC13 flatline/pause immunity on normal-gain and flatline signals.
+- **12-Lead QRS Consensus Fusion (`detection/pipeline.py`)**: Added majority-quorum R-peak consensus across the top-5 SQI leads (`±60 ms` cluster window) for multi-lead recordings (`>= 6` leads), cutting `incartdb` QRS false positives by 88.5% (`24,639 -> 2,834`).
+- **Vectorized Hamilton Classifier (`detection/hamilton_classifier.py`)**: Replaced scalar `np.corrcoef` with pre-normalized `float32` unit-norm dot-product correlation (`_to_unit_vector`), pinned the top-2 dominant-normal templates against LRU eviction, and rebalanced AFib/regular PVC morphology thresholds.
+- **Bounded Streaming Memory (`detection/pipeline.py`)**: Added `BeatArrayProxy` fast path in `_build_annotation_manager` with `max_ectopic_annotations=5000` cap, post-summary transient cleanup, and `ctypes.CDLL("libc.so.6").malloc_trim(0)` before returning from `analyze_ecg_stream()`.
+
+### Verified (Clean 5,551-Record VPS Benchmark — 6.45 h, -25.7% vs v0.9.13; 164/164 tests)
+- **H1 QRS Sensitivity**: `99.431%` (**PASS**, target `>= 99.0%`; `incartdb` `96.40% -> 99.55%`, `sddb` `89.09% -> 97.91%`).
+- **H2 QRS +P**: `97.600%` (**FAIL**, target `>= 99.0%`; `incartdb` `85.24% -> 98.11%`; `ltafdb/45` drives 37.4% of gross FP).
+- **H3 V-Class +P**: `19.749%` (**FAIL**, target `>= 95.0%`; gross V_FP cut 32.8% from `338,361 -> 227,424`).
+- **H4 Streaming Peak RSS**: `511.75 MB` (**PASS**, target `<= 512.0 MB`; OS Peak RSS `1,179.53 -> 996.19 MB`).
+- **H5 Unhandled Crashes**: `0` (**PASS**).
+
+## [0.9.13] - 2026-11-28 — QRS Gain-Drop Recovery & Streaming AFib Drift Hardening
+
+### Fixed
+- **QRS Fast Recovery & Safety Floor (`detection/qrs.py`)**: Hardened adaptive threshold recovery after sudden 16x squared-energy drops, cold-start spikes, lead-in silence, and `NaN`-contaminated segments while enforcing the `0.15 mV` pause/asystole safety floor and preventing lock-on to prominent P-waves.
+- **Hamilton Streaming AFib & VT Transitions (`detection/hamilton_classifier.py`)**: Hardened streaming AFib morphology drift handling, empty-chunk `reset_state` isolation, positive PVC recall across sinus/AFib/tachycardia, and RR-history fallback on sinus-to-VT transitions (`tests/test_benchmark_fixes.py`).
+
+## [0.9.12] - 2026-11-27 — WFDB Format 310, Streaming State Carry-Over & Beat Proxy Parity
+
+### Added
+- **WFDB Format 310 Decoder (`io/wfdb_reader.py`)**: Added `_read_format_310()` supporting 10-bit packed WFDB signals with bit-0 noise tolerance and truncated trailing-byte handling.
+- **Vectorized Beat Proxy Summarization (`detection/pulse_metrics.py`)**: Added `_summarize_beat_array_proxy()` matching dict-list `summarize_beats()` output for streaming memory efficiency.
+
+### Fixed
+- **QRS Searchback & Artifact Recovery (`detection/qrs.py`)**: Bounded searchback over long silent gaps, ensured linear recovery after artifact spikes and microvolt lead-ins, and eliminated duplicate post-decay detections.
+- **Hamilton Streaming Continuity (`detection/hamilton_classifier.py`, `detection/pipeline.py`)**: Preserved dominant normal templates across chunk boundaries with template-count capping, cumulative promotion, and automatic classifier reset on streaming lead failover (`tests/test_benchmark_fixes.py`).
+
+## [0.9.11] - 2026-11-25 — Multi-Lead SQI Voting, Phasor-Adaptive QRS & Streaming `BeatArrayProxy`
+
+### Added
+- **Multi-Lead Signal Quality Index (`detection/sqi.py`, `config.py`)**: Added PSD-based `compute_psqi()`, `compute_band_power()`, and multi-lead SQI lead selection/voting (`tests/test_sqi_voting_and_qrs_v1.py`).
+- **Phasor-Adaptive QRS Detector (`detection/qrs.py`)**: Added `detect_r_peaks_phasor_adaptive()`, `_apply_adaptive_threshold_and_t_guard()`, and `_refine_r_peaks_polarity_locked()`.
+- **Compact Streaming Beat Storage (`detection/pipeline.py`)**: Introduced `BeatArrayProxy` and `_apply_stream_rhythm_patterns()` to reduce per-beat Python object overhead on 24h–48h Holter streams.
+
+## [0.9.10] - 2026-11-24 — True Out-of-Core WFDB Streaming, SVD Guard & EC57 Clipping
+
+### Fixed
+- **True Out-of-Core WFDB Streaming (`io/wfdb_reader.py`, `io/ecg_loader.py`)**: Added `iter_wfdb_chunks_format16()` using direct `seek`/`read` per 5-minute window, eliminating full-file RAM loads on >250 MB Holter `.dat` files and cutting peak RSS on `butqdb/105001_ECG` from `2,332.4 MB` to `1,146.0 MB`.
+- **3D T-Wave SVD Crash Guard (`detection/t_morphology.py`)**: Filtered non-ECG channels (`Resp`, `SpO2`, `ACC`, `PLETH`, `ABP`, `EEG`, `EOG`, `EMG`) prior to SVD and added finite-value + max-abs rescale `LinAlgError` fallback, resolving all 8 `apnea-ecg` `*r` crashes.
+- **EC57 Annotation-Span Clipping (`benchmarks/ec57.py`)**: Clipped test beat detections to `[first_ref - tol, last_ref + tol]` by default so unannotated Holter tails are not scored as false positives (lifting `ltafdb/117` from `55.1%` to `99.87%` `+P`).
 
 ## [0.9.9] - 2026-11-18 — SCP-ECG Huffman 19999, Phasor Delineator, Derived 12-Lead & Native EC57 CLI
 

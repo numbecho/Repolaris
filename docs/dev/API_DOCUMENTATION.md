@@ -1,4 +1,4 @@
-# Repolaris: Architecture & Complete API Reference (v0.8.1)
+# Repolaris: Architecture & Complete API Reference (v0.9.20)
 
 This document provides technical documentation for every module, class, and function call across the modernized Repolaris framework.
 
@@ -10,13 +10,15 @@ Repolaris is organized into decoupled layers so that signal conditioning, electr
 
 ```
 src/repolaris/
-├── __init__.py               # Package metadata (__version__ = "0.8.1") and public exports
+├── __init__.py               # Package metadata (__version__ = "0.9.20") and public exports
 ├── config.py                 # Clinical thresholds and signal processing parameters
+├── plugins.py                # Thread-safe plugin registry (QRS, T-end, biomarkers, PVC support)
 ├── i18n.py                   # Multi-language localization (EN, ES, FR, DE, PT)
 ├── api/
 │   ├── __init__.py           # Unified in-process MVC service controllers
 │   ├── study.py              # StudyAPI: dataset loading, SignalBuffer, and chunk streaming
 │   ├── analysis.py           # AnalysisAPI: pipeline, streaming, QTc, QTd, TWA, HRT, HRV, Hysteresis, AF, Trends
+│   ├── batch.py              # BatchAPI: headless multi-file cohort CSV/JSON processor
 │   └── export.py             # ExportAPI: de-identified .pecg study packaging and clinical PDF reports
 ├── utils/
 │   └── signal.py             # Realistic localized-Gaussian synthetic ECG generation
@@ -26,7 +28,7 @@ src/repolaris/
 ├── detection/
 │   ├── qrs.py                # Derivative-energy R-peak detector (Pan-Tompkins inspired)
 │   ├── q_onset.py            # Backward inflection detection for ventricular depolarization
-│   ├── t_end.py              # 4 modes: hybrid tangent, ICH E14 tangent, Zhang SWA, threshold
+│   ├── t_end.py              # 5 modes: hybrid, tangent, zhang_area, threshold, phasor
 │   ├── pulse_metrics.py      # RR intervals, BPM, Bazett, Fridericia, Framingham, Hodges QTc
 │   ├── qtvi.py               # Berger QT Variability Index & 4 Hz step-integration resampling
 │   ├── qtrr.py               # 10 domain-guarded non-linear dynamic QT-RR restitution models
@@ -42,7 +44,15 @@ src/repolaris/
 │   ├── trends.py             # Hourly arrhythmia trend histograms (Min/Mean/Max HR, ectopics, pauses, AF)
 │   ├── annotations.py        # AnnotationManager with immutable ISO 8601 audit logging
 │   ├── events.py             # Clinical triage: severe QTc, pauses, tachycardia, PVCs
+│   ├── st_segment.py         # Rate-adaptive J+60/J+80 ms ST-segment ischemia screening
+│   ├── p_wave.py             # AF-gated P-wave/AV block & fs >= 1000 Hz pacemaker guard
+│   ├── t_morphology.py       # Ensemble butterfly median beat & 3D SVD T-wave morphology
+│   ├── prsa.py               # Phase-Rectified Signal Averaging (DC / AC)
+│   ├── edr.py                # ECG-Derived Respiration & CVHR sleep-apnea screening
+│   ├── circadian.py          # Diurnal vs. nocturnal repolarization stratification
 │   └── pipeline.py           # End-to-end in-memory (analyze_ecg) & streaming (analyze_ecg_stream) pipelines
+├── benchmarks/
+│   └── ec57.py               # ANSI/AAMI EC57 bxb/epi & CSE fiducial certification
 ├── io/
 │   ├── ecg_loader.py         # Universal router, sniff_ecg_format, SignalBuffer, stream_ecg_chunks
 │   ├── pdf_report.py         # Automated 2-page printable vector clinical PDF report generator
@@ -58,7 +68,7 @@ src/repolaris/
 │   ├── app.ui                # Declarative Qt 6 Designer XML workstation layout
 │   ├── compile_ui.py         # Automated UI precompiler engine
 │   └── ui_app.py             # Precompiled Ui_MainWindow class
-├── cli.py                    # Command-line interface (--stream, --pdf, demo, analyze, export)
+├── cli.py                    # Command-line interface (--stream, --pdf, demo, analyze, export, batch, benchmark)
 └── app.py                    # 60fps PyQtGraph desktop workstation GUI
 ```
 
@@ -78,11 +88,13 @@ Holds digital filter parameters.
 ### `DetectionConfig` (dataclass)
 Holds clinical detection windows, refractory constraints, and algorithm selectors.
 - **Attributes:**
-  - `refractory_period_ms` (*float*): Minimum physiological time between consecutive R-peaks (default: `250.0` ms, max 240 BPM).
+  - `refractory_period_ms` (*float*): Minimum physiological time between consecutive R-peaks (default: `200.0` ms).
+  - `qrs_backend` (*str*): `"adaptive_derivative"` (default) or `"phasor_slope_adaptive"`.
+  - `t_wave_slope_ratio` (*float*): Minimum soft-zone slope ratio relative to median R-slope (default: `0.50`).
   - `qrs_integration_window_ms` (*float*): Moving average integration window width (default: `120.0` ms).
   - `q_search_window_ms` (*float*): Search window preceding R-peak for Q-onset (default: `100.0` ms).
   - `t_search_window_ms` (*float*): Search window following R-peak for T-wave end (default: `450.0` ms).
-  - `t_end_method` (*str*): T-end delineation mode: `"hybrid"` (default), `"tangent"` (ICH E14), `"zhang_area"` (Zhang 2006 SWA), or `"threshold"`.
+  - `t_end_method` (*str*): T-end delineation mode: `"hybrid"` (default), `"tangent"` (ICH E14), `"zhang_area"` (Zhang 2006 SWA), `"threshold"`, or `"phasor"`.
   - `t_end_threshold_ratio` (*float*): Voltage threshold ratio along descending T slope (default: `0.15`).
   - `qtrr_model` (*str*): Active Pueyo 2004 restitution formulation (default: `"linear"`).
   - `enable_hysteresis` (*bool*): Enables multi-beat hysteresis correction (default: `True`).

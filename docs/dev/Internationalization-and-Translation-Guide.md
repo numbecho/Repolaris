@@ -120,7 +120,7 @@ If any of the 275 keys is missing, the test output will list the exact missing k
 
 To translate wiki pages:
 
-1. Duplicate the target markdown file in `docs/wiki/` (and mirror to `wiki/`) with the language code suffix (e.g., `Getting-Started.es.md`, `Architecture-Overview.fr.md`, or inside `docs/wiki/i18n/<lang>/`).
+1. Duplicate the target markdown file in `docs/wiki/` (and mirror to `wiki/`) with the language code suffix (e.g., `Getting-Started.es.md`, `Workstation-GUI-Guide.fr.md`, or inside `docs/wiki/i18n/<lang>/`).
 2. Translate the narrative text while keeping code snippets, CLI commands, and LaTeX math formulas (`$QT_c$`, `QTVI`) intact.
 3. Link the translation in `_Sidebar.md` under a **Languages / Idiomas** section.
 

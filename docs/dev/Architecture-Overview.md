@@ -10,11 +10,11 @@ All source code resides in `src/repolaris/`:
 
 ```
 src/repolaris/
-├── __init__.py               # Package metadata (__version__ = "0.9.9") and public API exports
+├── __init__.py               # Package metadata (__version__ = "0.9.20") and public API exports
 ├── __main__.py               # Module execution entry point (python -m repolaris)
 ├── config.py                 # FilterConfig, DetectionConfig, and top-level ECGConfig dataclasses
 ├── i18n.py                   # Multi-language localization dictionary (en, es, fr, de, pt)
-├── cli.py                    # Command-line interface dispatcher (demo, analyze, export, --stream, --pdf)
+├── cli.py                    # Command-line interface dispatcher (demo, analyze, export, batch, benchmark, --stream, --pdf)
 ├── plugins.py                # Thread-safe plugin registry (QRS, T-end, biomarkers, PVC support)
 ├── app.py                    # Desktop GUI workstation with conditional channel-sensing logic
 │
@@ -58,8 +58,17 @@ src/repolaris/
 │   ├── af_detector.py        # Atrial Fibrillation/Flutter burden & Shannon entropy
 │   ├── trends.py             # Hourly arrhythmia trend histograms & Holter summary
 │   ├── annotations.py        # AnnotationManager with immutable audit logging
-│   ├── events.py             # Automated clinical triage alert detector
+│   ├── st_segment.py         # Rate-adaptive J+60/J+80 ms ST-segment ischemia screening
+│   ├── p_wave.py             # AF-gated P-wave/AV block & high-rate (fs >= 1000 Hz) pacemaker guard
+│   ├── t_morphology.py       # Ensemble butterfly median beat & 3D SVD T-wave morphology
+│   ├── prsa.py               # Phase-Rectified Signal Averaging (DC / AC)
+│   ├── edr.py                # ECG-Derived Respiration & CVHR sleep-apnea screening
+│   ├── circadian.py          # Diurnal vs. nocturnal repolarization & autonomic stratification
+│   ├── events.py             # Automated clinical triage alert detector (Bazett/Fridericia)
 │   └── pipeline.py           # In-memory (analyze_ecg) & chunked streaming (analyze_ecg_stream) pipelines
+│
+├── benchmarks/               # Regulatory Certification
+│   └── ec57.py               # ANSI/AAMI EC57 bxb/epi matching & CSE fiducial tolerances
 │
 ├── resources/                # Declarative Qt 6 Presentation Assets
 │   ├── app.ui                # Qt 6 Designer XML workstation layout

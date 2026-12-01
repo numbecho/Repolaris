@@ -1,8 +1,8 @@
 # File Formats, Out-of-Core Streaming & Clinical PDF Reporting
 
-The [`repolaris.io`](../../src/repolaris/io/__init__.py) package provides native parsers for nine ECG file format families, out-of-core `np.memmap` streaming via [`ecg_loader.py`](../../src/repolaris/io/ecg_loader.py), and vector clinical PDF reporting via [`pdf_report.py`](../../src/repolaris/io/pdf_report.py). Core I/O relies on `numpy` and `matplotlib`, with optional `pydicom` for DICOM metadata calibration and `zstandard` on Python `< 3.14` (Python `3.14+` uses stdlib `compression.zstd`).
+The [`repolaris.io`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/__init__.py) package provides native parsers for nine ECG file format families, out-of-core `np.memmap` streaming via [`ecg_loader.py`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/ecg_loader.py), and vector clinical PDF reporting via [`pdf_report.py`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/pdf_report.py). Core I/O relies on `numpy` and `matplotlib`, with optional `pydicom` for DICOM metadata calibration and `zstandard` on Python `< 3.14` (Python `3.14+` uses stdlib `compression.zstd`).
 
-For pipeline integration and beat classification, see [Architecture Overview](Architecture-Overview.md), [Arrhythmia & AAMI EC57](Arrhythmia-and-AAMI-EC57.md), and [Getting Started](Getting-Started.md).
+For pipeline integration and beat classification, see [Architecture Overview](https://github.com/numbecho/repolaris/blob/main/docs/dev/Architecture-Overview.md), [Arrhythmia & AAMI EC57](Arrhythmia-and-AAMI-EC57.md), and [Getting Started](Getting-Started.md).
 
 ---
 
@@ -10,23 +10,23 @@ For pipeline integration and beat classification, see [Architecture Overview](Ar
 
 | Format | Waveform / Annotation Extensions | Origin / Hardware | Parser & Module |
 | :--- | :--- | :--- | :--- |
-| **DICOM Waveform** | `.dcm`, `.dicom` | Hospital PACS & 12-Lead Carts | [`dicom_reader.py`](../../src/repolaris/io/dicom_reader.py): SOP Classes `1.2.840.10008.5.1.4.1.1.9.1.1` / `.9.1.2`, Tag `(5400, 1010)` multiplexed extraction. |
-| **HL7 Annotated ECG** | `.xml`, `.aecg` | FDA Clinical Drug Trials (TQT) | [`hl7_reader.py`](../../src/repolaris/io/hl7_reader.py): ANSI/HL7 aECG XML (`SLIST_PQ`, rhythm-vs-template filtering), `MDC_ECG_LEAD_*` codes, European comma decimals. |
-| **SCP-ECG Standard** | `.scp` | Hospital & Holter Devices | [`scp_reader.py`](../../src/repolaris/io/scp_reader.py): CEN EN 1064 / ISO 13713 uncompressed, 1st/2nd-difference, Default Huffman `19999`, Section 5 residuals, Table 8 lead IDs. |
-| **Portable Clinical ECG** | `.pecg` | Repolaris Native Exchange | [`pecg_format.py`](../../src/repolaris/io/pecg_format.py): 4-byte magic (`b"PECG"`), 12-byte container header (`<4sHBBI`), CBOR/JSON metadata, Zstandard/Deflate/raw `np.memmap`. |
-| **ISHNE 1.0 Standard** | `.ecg` *(waveform)*, `.ann` *(annotations only)* | Commercial Holters (Mortara, GE, Rozinn) | [`ishne_reader.py`](../../src/repolaris/io/ishne_reader.py): ISHNE 1.0 (1998), 522-byte header, nV integer scaling (`read_ishne`), binary `.ann` beat reader (`read_ishne_ann`). |
-| **EXCORDE 3C** | `.e3c` | ICID (Cuba) Ambulatory Holters | [`e3c_reader.py`](../../src/repolaris/io/e3c_reader.py): In-memory ZIP extractor, 2-channel `int16` stream, 25-byte QRS records (`<6IB`). |
-| **European Data Format** | `.edf`, `.edf+` | Wearable Patches & Polysomnography | [`edf_reader.py`](../../src/repolaris/io/edf_reader.py): EDF/EDF+ 256-byte header and per-channel physical dimension scaling. |
-| **PhysioNet WFDB** | `.hea`, `.dat`, `.mat` *(waveform)*; `.atr`, `.q1c`, `.pu` *(annotations only)* | Clinical Research Benchmarks | [`wfdb_reader.py`](../../src/repolaris/io/wfdb_reader.py): ASCII `.hea`, Format 16, `16+offset` `.mat`, Format 212, Format 310 (`read_wfdb`), and annotation reader (`read_wfdb_annotations`). |
-| **Delimited Text / NumPy** | `.csv`, `.txt`, `.npy` | Community Sensors & Wearables (Shimmer3) | [`ecg_loader.py`](../../src/repolaris/io/ecg_loader.py): Direct matrix ingestion and `"sep="` timestamped wearable CSV parsing. |
+| **DICOM Waveform** | `.dcm`, `.dicom` | Hospital PACS & 12-Lead Carts | [`dicom_reader.py`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/dicom_reader.py): SOP Classes `1.2.840.10008.5.1.4.1.1.9.1.1` / `.9.1.2`, Tag `(5400, 1010)` multiplexed extraction. |
+| **HL7 Annotated ECG** | `.xml`, `.aecg` | FDA Clinical Drug Trials (TQT) | [`hl7_reader.py`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/hl7_reader.py): ANSI/HL7 aECG XML (`SLIST_PQ`, rhythm-vs-template filtering), `MDC_ECG_LEAD_*` codes, European comma decimals. |
+| **SCP-ECG Standard** | `.scp` | Hospital & Holter Devices | [`scp_reader.py`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/scp_reader.py): CEN EN 1064 / ISO 13713 uncompressed, 1st/2nd-difference, Default Huffman `19999`, Section 5 residuals, Table 8 lead IDs. |
+| **Portable Clinical ECG** | `.pecg` | Repolaris Native Exchange | [`pecg_format.py`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/pecg_format.py): 4-byte magic (`b"PECG"`), 12-byte container header (`<4sHBBI`), CBOR/JSON metadata, Zstandard/Deflate/raw `np.memmap`. |
+| **ISHNE 1.0 Standard** | `.ecg` *(waveform)*, `.ann` *(annotations only)* | Commercial Holters (Mortara, GE, Rozinn) | [`ishne_reader.py`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/ishne_reader.py): ISHNE 1.0 (1998), 522-byte header, nV integer scaling (`read_ishne`), binary `.ann` beat reader (`read_ishne_ann`). |
+| **EXCORDE 3C** | `.e3c` | ICID (Cuba) Ambulatory Holters | [`e3c_reader.py`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/e3c_reader.py): In-memory ZIP extractor, 2-channel `int16` stream, 25-byte QRS records (`<6IB`). |
+| **European Data Format** | `.edf`, `.edf+` | Wearable Patches & Polysomnography | [`edf_reader.py`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/edf_reader.py): EDF/EDF+ 256-byte header and per-channel physical dimension scaling. |
+| **PhysioNet WFDB** | `.hea`, `.dat`, `.mat` *(waveform)*; `.atr`, `.q1c`, `.pu` *(annotations only)* | Clinical Research Benchmarks | [`wfdb_reader.py`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/wfdb_reader.py): ASCII `.hea`, Format 16, `16+offset` `.mat`, Format 212, Format 310 (`read_wfdb`), and annotation reader (`read_wfdb_annotations`). |
+| **Delimited Text / NumPy** | `.csv`, `.txt`, `.npy` | Community Sensors & Wearables (Shimmer3) | [`ecg_loader.py`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/ecg_loader.py): Direct matrix ingestion and `"sep="` timestamped wearable CSV parsing. |
 
-> **Note:** `read_ishne_ann`, `read_wfdb_annotations`, and `reconstruct_derived_leads` are exported from [`repolaris.io`](../../src/repolaris/io/__init__.py).
+> **Note:** `read_ishne_ann`, `read_wfdb_annotations`, and `reconstruct_derived_leads` are exported from [`repolaris.io`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/__init__.py).
 
 ---
 
 ## 2. Format Sniffing Engine (`sniff_ecg_format`)
 
-[`sniff_ecg_format`](../../src/repolaris/io/ecg_loader.py) inspects file magic bytes and XML headers (for files `>= 16` bytes), then falls back to `_EXT_FORMAT_MAP` extension lookup and returns `"unknown"` if unrecognized:
+[`sniff_ecg_format`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/ecg_loader.py) inspects file magic bytes and XML headers (for files `>= 16` bytes), then falls back to `_EXT_FORMAT_MAP` extension lookup and returns `"unknown"` if unrecognized:
 
 * **PECG**: `head16.startswith(b"PECG")` (4-byte magic at offset 0).
 * **ISHNE**: `head16.startswith(b"ISHNE")` (full header/offset validation occurs later in `read_ishne()`).
@@ -50,7 +50,7 @@ print(f"Sampling frequency: {fs} Hz | Channels: {list(signals.keys())}")
 
 ## 3. Out-of-Core Holter Streaming (`SignalBuffer` & `stream_ecg_chunks`)
 
-For recordings exceeding `mmap_threshold_samples` (default `1_800_000` samples per channel, e.g., 2 hours at 250 Hz or 24h–48h Holters), [`open_ecg_buffer`](../../src/repolaris/io/ecg_loader.py) backs lead arrays with on-disk `np.memmap` storage, and [`stream_ecg_chunks`](../../src/repolaris/io/ecg_loader.py) yields overlapping windows (consumed by [`analyze_ecg_stream`](../../src/repolaris/detection/pipeline.py)). Direct bounded-memory streaming without loading the full recording into RAM first applies to `.pecg` (`mmap=True`) and WFDB Format 16 (`iter_wfdb_chunks_format16`); other formats load via `load_ecg_dataset()` before spilling to temporary `np.memmap` files:
+For recordings exceeding `mmap_threshold_samples` (default `1_800_000` samples per channel, e.g., 2 hours at 250 Hz or 24h–48h Holters), [`open_ecg_buffer`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/ecg_loader.py) backs lead arrays with on-disk `np.memmap` storage, and [`stream_ecg_chunks`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/ecg_loader.py) yields overlapping windows (consumed by [`analyze_ecg_stream`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/detection/pipeline.py)). Direct bounded-memory streaming without loading the full recording into RAM first applies to `.pecg` (`mmap=True`) and WFDB Format 16 (`iter_wfdb_chunks_format16`); other formats load via `load_ecg_dataset()` before spilling to temporary `np.memmap` files:
 
 ```python
 from repolaris.io import open_ecg_buffer, stream_ecg_chunks
@@ -72,7 +72,7 @@ print(f"Total Beats: {results['summary']['total_beats']} | AF Burden: {results['
 
 ## 4. Printable 2-Page Clinical PDF Reports (`pdf_report.py`)
 
-[`generate_clinical_pdf_report`](../../src/repolaris/io/pdf_report.py) renders vector PDFs via Matplotlib (`PdfPages`, `Figure`) without requiring a browser or LaTeX installation:
+[`generate_clinical_pdf_report`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/pdf_report.py) renders vector PDFs via Matplotlib (`PdfPages`, `Figure`) without requiring a browser or LaTeX installation:
 
 * **Page 1:** Patient & Study Demographics, Executive Repolarization & Arrhythmia KPI Summary Table, a 10-second calibrated ECG disclosure strip ($25\text{ mm/s}$, $10\text{ mm/mV}$) with R-peak, Q-onset, and T-end markers, and the Clinical Events Diary.
 * **Page 2:** Hourly Holter Distribution Table, Poincaré Lorentz plot ($RR_n$ vs $RR_{n+1}$), and QT-RR Restitution & Hysteresis curve.
@@ -100,7 +100,7 @@ $$\text{Signal (mV)} = (\text{ADC} - \text{Baseline}) \times \text{Sensitivity}$
 
   Without `pydicom`, `_read_native_dicom` falls back to 12 channels (or 1 if `< 12` samples), `500.0` Hz, and `200.0` LSB/mV.
 * **HL7 aECG (`read_hl7_aecg`):** Converts European comma decimals (`0,005 mV`) to Python `float` values and maps IEEE 11073-10102 `MDC_ECG_LEAD_*` codes.
-* **SCP-ECG (`read_scp_ecg`):** `read_scp_ecg()` returns decoded leads as recorded; call `reconstruct_derived_leads(signals)` from [`ecg_loader.py`](../../src/repolaris/io/ecg_loader.py) explicitly to compute `III`, `aVR`, `aVL`, and `aVF` from `I` and `II` for 8-lead ECGs.
+* **SCP-ECG (`read_scp_ecg`):** `read_scp_ecg()` returns decoded leads as recorded; call `reconstruct_derived_leads(signals)` from [`ecg_loader.py`](https://github.com/numbecho/repolaris/blob/main/src/repolaris/io/ecg_loader.py) explicitly to compute `III`, `aVR`, `aVL`, and `aVF` from `I` and `II` for 8-lead ECGs.
 * **Portable `.pecg` (`save_pecg`, `load_pecg`):** `save_pecg()` preserves de-identified demographics (`Age`, `Sex`, `Race`, `Pacemaker Status`, `Clinical Indication`) and supports `"zstd"`, `"deflate"`/`"zlib"`, or `"none"` (enabling zero-copy `np.memmap`).
 * **Unified Dataset Output:** `load_ecg_dataset()` normalizes all nine supported format families into `(signals, fs, meta)`.
 

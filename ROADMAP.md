@@ -6,7 +6,15 @@ This document tracks architectural milestones, clinical electrophysiology module
 
 ## Completed Milestones
 
-### v0.9.9 — SCP-ECG Huffman 19999, Phasor Delineator, Derived 12-Lead & Native EC57 CLI (Current Release)
+### v0.9.17 – v0.9.20 — Stage 2 PVC Plugin Hook, 7-Stage Pipeline Hardening, CI/CD & Clinical Wiki Split (Current Release)
+- **[IMPLEMENTED] Mutually Exclusive Stage 2 PVC-Support Plugin Hook (`plugins.py`, `detection/hamilton_classifier.py`, `detection/pipeline.py`, `tests/test_pvc_support_plugins.py`)**: Added `@register_pvc_support`, `BeatContext`, `PVCSupportDecision`, `pvc_support: str = "none"` (`"none"` / `"hamilton"` bypass Stage 2), and a deterministic 2-second local SQI veto before plugin evaluation.
+- **[IMPLEMENTED] 7-Stage End-to-End Pipeline Hardening (`io/`, `preprocessing/filter.py`, `detection/`, `tests/test_pipeline_hardening.py`)**: Added SOS Butterworth + finite-parameter/`q` filter guards, fail-closed `NaN` SQI gating, up-front `r_peak` clamping in `q_onset.py`/`t_end.py`, `scipy.signal.lfilter` hysteresis + finite-only ms-to-sec median, strided AF detection (`n_rr > 500`), fused `r_peaks` reuse in `dispersion.py`, and `qtc_formula` + 10-rank `max_events` parity in `events.py` (**192 passing pytest tests**).
+- **[IMPLEMENTED] Hardened CI/CD & Clinical vs. Developer Docs Split (`.github/workflows/build-artifacts.yml`, `docs/wiki/`, `docs/dev/`)**: Added least-privilege `permissions: contents: read`, PR-only concurrency, `UV_PYTHON` matrix `3.12`–`3.15`, Linux headless Qt libs, `--no-docker` Briefcase builds, tag-to-version gate, physician-focused wiki (`docs/wiki/`), and dedicated `docs/dev/` hub.
+
+### v0.9.10 – v0.9.16 — Streaming Holter Scaling, Consensus QRS & 5,551-Record Benchmark
+- **[IMPLEMENTED] True Out-of-Core WFDB Streaming, Format 310 & `BeatArrayProxy`**: Added `iter_wfdb_chunks_format16()`, `_read_format_310()`, `BeatArrayProxy` vectorized metrics/trends, 12-lead QRS consensus fusion (`>= 6` leads), 3-tier adaptive QRS block flooring, and `malloc_trim(0)` memory bounding (`H1=99.346% PASS`, `H4=423.93 MB PASS`, `H5=0 PASS` across 5,551 VPS records).
+
+### v0.9.9 — SCP-ECG Huffman 19999, Phasor Delineator, Derived 12-Lead & Native EC57 CLI
 - **[IMPLEMENTED] CEN EN 1064 Default Huffman Table `19999` & Section 5 Decoder (`io/scp_reader.py`)**: Decodes compressed SCP-ECG rhythm files, Section 5 reference-beat residuals, and standard CEN EN 1064 Table 8 lead IDs (`61–64`).
 - **[IMPLEMENTED] Derived 12-Lead Reconstruction (`io/ecg_loader.py`)**: Computes `III`, `aVR`, `aVL`, and `aVF` from independent leads `I` and `II` for 8-lead clinical resting ECGs.
 - **[IMPLEMENTED] Martínez et al. (2010) Phasor Transform Delineator (`detection/t_end.py`, `plugins.py`)**: Selectable via `method="phasor"` and registered as a built-in `GLOBAL_PLUGIN_REGISTRY` delineator (`"phasor"`).
@@ -100,7 +108,7 @@ This document tracks architectural milestones, clinical electrophysiology module
 ## Upcoming Milestones
 
 ### v0.9.17+ — Plugin-Based Holter PVC Classification Upgrade (H3 >= 95.0% V-+P)
-- **[PLANNED] Mutually Exclusive PVC Support Plugin Hook & Default Hamilton Mode (`plugins.py`, `detection/hamilton_classifier.py`)**: Extend `PluginRegistry` with `@register_pvc_support(name)` (thread-safe, fault-isolated, per-recording `reset()` lifecycle, **strictly single-select / mutually exclusive** at runtime via `pvc_support: str = "none"`): users can choose `"none"` (**Default Hamilton only**, pure OSEA with zero plugin overhead) or exactly one active plugin (`"lda"`, `"vsa"`, `"gbdt"`, or custom), backed by a shared `BeatContext` + 2-second local SQI veto inside `HamiltonBeatClassifier` invoked only when a PVC-support plugin is active.
+- **[IMPLEMENTED in v0.9.17] Mutually Exclusive PVC Support Plugin Hook & Default Hamilton Mode (`plugins.py`, `detection/hamilton_classifier.py`)**: `@register_pvc_support(name)`, `BeatContext`, `PVCSupportDecision`, `pvc_support: str = "none"`, and the 2-second local SQI veto are shipped and verified.
 - **[PLANNED] Plugin 1A — Deterministic Static LDA (`"lda"`)**: Pure-NumPy linear discriminant (`w · x + b`, `~1 KB`, `< +0.1 s` per 24h record) trained offline on inter-patient `MIT-BIH DS1` + `incartdb` + `afdb` non-PVC beats.
 - **[PLANNED] Plugin 1B — Deterministic VSA / Hyperdimensional Support (`"vsa"`)**: Fixed-seed bipolar codebook ($D = 1024\text{–}2048$, `~8–32 KB`) binding morphology, RR/AF context, and local SQI, pairing an online patient `N` prototype bundle with static global `V` and `Artifact` prototypes.
 - **[PLANNED] Plugin 2A — Compiled Shallow GBDT (`"gbdt"`)**: Shallow gradient-boosted trees (`max_depth=3–4`) exported to static NumPy threshold arrays (`< 5 MB`, zero runtime ML library dependencies) for non-linear separation of AF aberrancy and noise from true PVCs.

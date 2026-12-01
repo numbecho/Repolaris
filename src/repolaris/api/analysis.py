@@ -355,7 +355,7 @@ class AnalysisAPI:
     def analyze_stream(
         signal_or_path: np.ndarray | str,
         fs: float = 500.0,
-        lead: str | int = 0,
+        lead: str | int = "auto",
         chunk_duration_sec: float = 300.0,
         overlap_sec: float = 5.0,
         config: ECGConfig | None = None,

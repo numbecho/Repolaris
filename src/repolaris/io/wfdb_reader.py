@@ -400,6 +400,8 @@ def iter_wfdb_chunks_format16(
             lead_idx = next((idx for idx, n in enumerate(lead_names) if n.strip().upper() == target), 0)
         gain = gains[lead_idx] if lead_idx < len(gains) else 200.0
         baseline = baselines[lead_idx] if lead_idx < len(baselines) else 0
+    if len(set(lead_names)) != len(lead_names):
+        lead_names = [f"{name}_{i + 1}" for i, name in enumerate(lead_names)]
     meta = {
         "source_format": "wfdb",
         "record_name": record_name,

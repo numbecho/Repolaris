@@ -634,7 +634,8 @@ def analyze_ecg(
             conditioned_cache.keys(),
             key=lambda k: (
                 1 if bool(per_lead_sqi.get(k, {}).get("passed_absolute_gate", False)) else 0,
-                float(per_lead_sqi.get(k, {}).get("composite_score", 0.0)),
+                float(per_lead_sqi.get(k, {}).get("voting_index", -6.0)),
+                float(per_lead_sqi.get(k, {}).get("snr_db", -30.0)),
             ),
             reverse=True,
         )
@@ -1008,6 +1009,7 @@ def analyze_ecg(
             conditioned_leads=conditioned_cache,
             lead_voting=lead_voting,
             filter_cfg=config.filter_cfg,
+            r_peaks=r_peaks,
         )
         if multi_lead_signals is not None
         else None
@@ -1181,6 +1183,8 @@ def analyze_ecg_stream(
             n_ch_leads = sig_win.shape[0]
             if not lead_names_list or len(lead_names_list) != n_ch_leads:
                 lead_names_list = [f"Lead_{i + 1}" for i in range(n_ch_leads)]
+            elif len(set(lead_names_list)) != len(lead_names_list):
+                lead_names_list = [f"{name}_{i + 1}" for i, name in enumerate(lead_names_list)]
             if active_lead_idx >= n_ch_leads:
                 active_lead_idx = 0
 

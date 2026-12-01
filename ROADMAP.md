@@ -99,6 +99,12 @@ This document tracks architectural milestones, clinical electrophysiology module
 
 ## Upcoming Milestones
 
+### v0.9.17+ — Plugin-Based Holter PVC Classification Upgrade (H3 >= 95.0% V-+P)
+- **[PLANNED] Mutually Exclusive PVC Support Plugin Hook & Default Hamilton Mode (`plugins.py`, `detection/hamilton_classifier.py`)**: Extend `PluginRegistry` with `@register_pvc_support(name)` (thread-safe, fault-isolated, per-recording `reset()` lifecycle, **strictly single-select / mutually exclusive** at runtime via `pvc_support: str = "none"`): users can choose `"none"` (**Default Hamilton only**, pure OSEA with zero plugin overhead) or exactly one active plugin (`"lda"`, `"vsa"`, `"gbdt"`, or custom), backed by a shared `BeatContext` + 2-second local SQI veto inside `HamiltonBeatClassifier` invoked only when a PVC-support plugin is active.
+- **[PLANNED] Plugin 1A — Deterministic Static LDA (`"lda"`)**: Pure-NumPy linear discriminant (`w · x + b`, `~1 KB`, `< +0.1 s` per 24h record) trained offline on inter-patient `MIT-BIH DS1` + `incartdb` + `afdb` non-PVC beats.
+- **[PLANNED] Plugin 1B — Deterministic VSA / Hyperdimensional Support (`"vsa"`)**: Fixed-seed bipolar codebook ($D = 1024\text{–}2048$, `~8–32 KB`) binding morphology, RR/AF context, and local SQI, pairing an online patient `N` prototype bundle with static global `V` and `Artifact` prototypes.
+- **[PLANNED] Plugin 2A — Compiled Shallow GBDT (`"gbdt"`)**: Shallow gradient-boosted trees (`max_depth=3–4`) exported to static NumPy threshold arrays (`< 5 MB`, zero runtime ML library dependencies) for non-linear separation of AF aberrancy and noise from true PVCs.
+
 ### v1.0.0 — Physician-in-the-Loop Clinical Pilot, Regulatory Validation & Production LTS Freeze
 - **Physician-in-the-Loop Real-World Pilot**: Clinical workstation review with physician input on real de-identified patient recordings (`.pecg` audit logs, manual caliper overrides, arrhythmia reclassification, and printable PDF report evaluation).
 - **Multi-Database Validation Report**: Full ANSI/AAMI EC57 and CSE fiducial certification report across MIT-BIH Arrhythmia, PhysioNet QT Database (QTDB), MIT-BIH Noise Stress Test, and ISHNE Holter cohorts.

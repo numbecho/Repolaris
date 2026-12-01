@@ -14,12 +14,16 @@ import numpy as np
 
 def detect_q_onset(signal: np.ndarray, r_peak: int, fs: float, search_window_ms: float = 100.0) -> int:
     """Finds the Q-wave trough and Q-onset (inflection point prior to depolarization)."""
+    n = len(signal)
+    if n == 0:
+        return 0
+    r_clamped = max(0, min(n - 1, int(r_peak)))
     window_samples = int((search_window_ms / 1000.0) * fs)
-    start_idx = max(0, r_peak - window_samples)
+    start_idx = max(0, r_clamped - window_samples)
 
-    segment = signal[start_idx:r_peak]
+    segment = signal[start_idx:r_clamped]
     if len(segment) < 4:
-        return max(0, r_peak - 1)
+        return max(0, r_clamped - 1)
 
     # Q-trough is the minimum voltage immediately before the R-peak
     q_trough_rel = int(np.argmin(segment))
@@ -56,16 +60,17 @@ def detect_j_point(
     n_samples = len(signal)
     if n_samples == 0:
         return 0
+    r_clamped = max(0, min(n_samples - 1, int(r_peak)))
 
     min_offset = max(1, int(round(0.014 * fs)))
     max_offset = max(min_offset + 2, int(round(min(search_window_ms, 65.0) / 1000.0 * fs)))
 
-    start_idx = min(n_samples - 1, max(0, int(r_peak) + min_offset))
-    end_idx = min(n_samples, max(start_idx + 1, int(r_peak) + max_offset))
+    start_idx = min(n_samples - 1, max(0, r_clamped + min_offset))
+    end_idx = min(n_samples, max(start_idx + 1, r_clamped + max_offset))
 
     segment = signal[start_idx:end_idx]
     if len(segment) < 4:
-        return min(n_samples - 1, int(r_peak) + max(1, int(round(0.036 * fs))))
+        return min(n_samples - 1, max(0, r_clamped + max(1, int(round(0.036 * fs)))))
 
     # Locate S-wave trough within [14 ms, 44 ms] post-R
     s_search_len = min(len(segment), max(2, int(round(0.030 * fs))))
@@ -75,7 +80,7 @@ def detect_j_point(
     post_s = segment[s_trough_rel : s_trough_rel + recovery_horizon]
     if len(post_s) < 3:
         j_idx = start_idx + s_trough_rel
-        return int(np.clip(j_idx, min(n_samples - 1, int(r_peak) + min_offset), n_samples - 1))
+        return int(np.clip(j_idx, min(n_samples - 1, r_clamped + min_offset), n_samples - 1))
 
     grad = np.abs(np.gradient(post_s))
     max_grad = float(np.max(grad))
@@ -91,6 +96,6 @@ def detect_j_point(
     else:
         j_rel = s_trough_rel + int(np.argmin(grad))
 
-    phys_max = min(n_samples - 1, int(r_peak) + max(2, int(round(0.056 * fs))))
-    phys_min = min(phys_max, int(r_peak) + max(1, int(round(0.018 * fs))))
+    phys_max = min(n_samples - 1, r_clamped + max(2, int(round(0.056 * fs))))
+    phys_min = min(phys_max, r_clamped + max(1, int(round(0.018 * fs))))
     return int(np.clip(start_idx + j_rel, phys_min, phys_max))

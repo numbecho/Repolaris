@@ -59,6 +59,7 @@ def calculate_qt_dispersion(
     conditioned_leads: dict[str, np.ndarray] | None = None,
     lead_voting: dict[str, Any] | None = None,
     filter_cfg: FilterConfig | None = None,
+    r_peaks: np.ndarray | None = None,
 ) -> dict[str, Any] | None:
     """Quantifies spatial repolarization heterogeneity across synchronous multi-lead recordings.
 
@@ -145,18 +146,23 @@ def calculate_qt_dispersion(
     if len(valid_leads) < required_quorum:
         return None
 
-    # Detect master R-peaks on the highest-ranked Stage 2 valid lead (fallback to highest SNR)
-    best_lead = max(
-        valid_leads,
-        key=lambda k: (float(lead_sqi[k].get("voting_index", -6.0)), float(lead_sqi[k]["snr_db"])),
-    )
-    r_peaks = detect_r_peaks(
-        clean_leads[best_lead],
-        fs,
-        config.refractory_period_ms,
-        backend=config.qrs_backend,
-        t_wave_slope_ratio=config.t_wave_slope_ratio,
-    )
+    # Reuse caller-provided master R-peaks when available, else detect on best Stage 2 lead
+    if r_peaks is not None and len(r_peaks) > 0:
+        raw_rp = np.asarray(r_peaks, dtype=np.float64)
+        valid_rp = np.isfinite(raw_rp) & (raw_rp >= 0) & (raw_rp < n_samples)
+        r_peaks = raw_rp[valid_rp].astype(int)
+    else:
+        best_lead = max(
+            valid_leads,
+            key=lambda k: (float(lead_sqi[k].get("voting_index", -6.0)), float(lead_sqi[k]["snr_db"])),
+        )
+        r_peaks = detect_r_peaks(
+            clean_leads[best_lead],
+            fs,
+            config.refractory_period_ms,
+            backend=config.qrs_backend,
+            t_wave_slope_ratio=config.t_wave_slope_ratio,
+        )
     n_beats = len(r_peaks)
     if n_beats == 0:
         return None

@@ -20,8 +20,14 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+from scipy.signal import lfilter
 
 from repolaris.detection.qtrr import fit_qtrr_model
+
+
+def _finite_phys_rr_mask(rr: np.ndarray) -> np.ndarray:
+    """Returns boolean mask of finite physiological RR intervals (> 0.2 s)."""
+    return np.isfinite(rr) & (rr > 0.2)
 
 
 def compute_effective_rr_exponential(
@@ -29,23 +35,40 @@ def compute_effective_rr_exponential(
     lambda_param: float = 0.04,
     window_beats: int = 180,
 ) -> np.ndarray:
-    """Calculates memory-weighted effective cycle length (RR_eff) via Exponential Weighting (EW)."""
+    """Calculates memory-weighted effective cycle length (RR_eff) via Exponential Weighting (EW).
+
+    Note: `window_beats` is retained for backward API compatibility; the state-space IIR
+    recurrence uses the infinite exponential kernel parameterized by `lambda_param`.
+    """
+    _ = window_beats
     rr = np.asarray(rr_intervals_sec, dtype=np.float64)
     n = len(rr)
     if n == 0:
         return np.zeros(0, dtype=np.float64)
 
     lam = max(float(lambda_param), 1e-5)
-    alpha = 1.0 - float(np.exp(-lam))
-    alpha = float(np.clip(alpha, 1e-5, 1.0))
+    alpha = float(np.clip(1.0 - float(np.exp(-lam)), 1e-5, 1.0))
+
+    valid = _finite_phys_rr_mask(rr)
+    seed_rr = float(rr[valid][0]) if np.any(valid) else 0.8
+    init_val = float(rr[0]) if valid[0] else seed_rr
+
+    if n == 1:
+        return np.array([init_val], dtype=np.float64)
+    if bool(np.all(valid[1:])):
+        rr_in = rr.copy()
+        rr_in[0] = init_val
+        b = np.array([alpha], dtype=np.float64)
+        a = np.array([1.0, -(1.0 - alpha)], dtype=np.float64)
+        zi = np.array([(1.0 - alpha) * init_val], dtype=np.float64)
+        rr_eff, _ = lfilter(b, a, rr_in, zi=zi)
+        rr_eff[0] = init_val
+        return np.asarray(rr_eff, dtype=np.float64)
 
     rr_eff = np.empty(n, dtype=np.float64)
-    # Seed initial state with first positive physiological RR interval if rr[0] == 0.0
-    pos_rr = rr[rr > 0.2]
-    seed_rr = float(pos_rr[0]) if len(pos_rr) > 0 else float(rr[0])
-    rr_eff[0] = seed_rr if rr[0] <= 0.2 else float(rr[0])
+    rr_eff[0] = init_val
     for i in range(1, n):
-        curr = float(rr[i]) if rr[i] > 0.2 else rr_eff[i - 1]
+        curr = float(rr[i]) if valid[i] else rr_eff[i - 1]
         rr_eff[i] = (1.0 - alpha) * rr_eff[i - 1] + alpha * curr
     return rr_eff
 
@@ -60,9 +83,9 @@ def compute_effective_rr_linear(
     if n == 0:
         return np.zeros(0, dtype=np.float64)
 
-    pos_rr = rr[rr > 0.2]
-    if len(pos_rr) > 0:
-        rr[rr <= 0.2] = float(pos_rr[0])
+    valid = _finite_phys_rr_mask(rr)
+    seed = float(rr[valid][0]) if np.any(valid) else 0.8
+    rr[~valid] = seed
 
     m_win = max(2, int(memory_beats))
     rr_eff = np.empty(n, dtype=np.float64)
@@ -94,13 +117,15 @@ def optimize_hysteresis_parameter(
     if min_len < 5:
         raise ValueError("At least 5 paired QT-RR observations are required for hysteresis modeling.")
 
-    qt_sec = qt / 1000.0 if float(np.median(qt)) > 10.0 else qt.copy()
-    rr_sec = rr / 1000.0 if float(np.median(rr)) > 10.0 else rr.copy()
+    qt_finite = qt[np.isfinite(qt)]
+    rr_finite = rr[np.isfinite(rr)]
+    qt_sec = qt / 1000.0 if (len(qt_finite) > 0 and float(np.median(qt_finite)) > 10.0) else qt.copy()
+    rr_sec = rr / 1000.0 if (len(rr_finite) > 0 and float(np.median(rr_finite)) > 10.0) else rr.copy()
 
     # Replace any non-positive initial RR (e.g. beat 0 rr_sec=0.0) with first valid physiological RR
-    pos_rr = rr_sec[rr_sec > 0.2]
-    if len(pos_rr) > 0:
-        rr_sec[rr_sec <= 0.2] = float(pos_rr[0])
+    valid_rr = _finite_phys_rr_mask(rr_sec)
+    seed_rr = float(rr_sec[valid_rr][0]) if np.any(valid_rr) else 0.8
+    rr_sec[~valid_rr] = seed_rr
 
     if lambda_grid is None:
         lambda_grid = np.geomspace(0.005, 1.5, 45)

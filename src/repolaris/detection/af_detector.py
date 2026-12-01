@@ -137,9 +137,11 @@ def detect_atrial_fibrillation(
     is_af_beat = np.zeros(n_peaks, dtype=bool)
 
     half_w = window_beats // 2
-    for i in range(len(rr_sec)):
+    n_rr = len(rr_sec)
+    step = max(1, window_beats // 8) if n_rr > 500 else 1
+    for i in range(0, n_rr, step):
         start = max(0, i - half_w)
-        end = min(len(rr_sec), i + half_w)
+        end = min(n_rr, i + half_w)
         local_rr = rr_sec[start:end]
 
         ent = compute_rr_entropy(local_rr)
@@ -147,8 +149,8 @@ def detect_atrial_fibrillation(
 
         # AF decision criterion: elevated entropy and significant local RR irregularity
         if ent >= entropy_threshold and irreg >= irregularity_threshold:
-            is_af_beat[i] = True
-            is_af_beat[min(i + 1, n_peaks - 1)] = True
+            hi = min(n_peaks, i + step + 1)
+            is_af_beat[i:hi] = True
 
     # Segment contiguous AF runs
     episodes: list[AFEpisode] = []

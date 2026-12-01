@@ -131,6 +131,20 @@ def evaluate_lead_quality(
     raw_x = np.asarray(signal, dtype=np.float64)
     cond_x = np.asarray(conditioned_signal, dtype=np.float64) if conditioned_signal is not None else raw_x
 
+    if not (np.all(np.isfinite(raw_x)) and np.all(np.isfinite(cond_x))):
+        return {
+            "psqi": 0.0,
+            "bassqi": 0.0,
+            "ksqi": 0.0,
+            "ssqi": 0.0,
+            "snr_db": -20.0,
+            "snr_clamped": True,
+            "non_flat_ratio": 0.0,
+            "passed_absolute_gate": False,
+            "verdict": "POOR",
+            "failed_criteria": ["non_finite"],
+        }
+
     if len(raw_x) < 10 or float(np.std(raw_x)) <= 1e-6:
         return {
             "psqi": 0.0,
@@ -274,7 +288,10 @@ def rank_leads_two_stage(
             passing_names.append(name)
 
     fallback_lead = (
-        max(names, key=lambda n: float(per_lead[n]["snr_db"]))
+        max(
+            names,
+            key=lambda n: (float(per_lead[n]["non_flat_ratio"]) >= 0.50, float(per_lead[n]["snr_db"])),
+        )
         if names
         else None
     )

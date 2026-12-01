@@ -1,3 +1,5 @@
+"""QRS complex & R-peak detection module (adaptive derivative-energy & Phasor Transform)."""
+
 from __future__ import annotations
 
 from collections import deque
@@ -8,69 +10,80 @@ from scipy.signal import find_peaks
 
 def _refine_r_peaks_polarity_locked(
     signal: np.ndarray,
-    candidates: list[int],
+    candidates: list[int] | np.ndarray,
     fs: float,
 ) -> np.ndarray:
-    """Refines each candidate within +/-40 ms locked to dominant beat polarity."""
-    if not candidates:
-        return np.array([], dtype=int)
+    """Snaps detected QRS candidates to the true R/S apex with consistent polarity."""
     n_samples = len(signal)
-    rad40 = max(1, int(round(0.040 * fs)))
-    dominant_sign = 0
-    refined: list[int] = []
+    if len(candidates) == 0 or n_samples == 0:
+        return np.array([], dtype=int)
 
-    for cp in candidates:
-        start = max(0, int(cp) - rad40)
-        end = min(n_samples, int(cp) + rad40 + 1)
-        win = signal[start:end]
-        if win.size == 0:
+    half_win = max(1, int(round(0.060 * fs)))
+    pos_scores: list[float] = []
+    neg_scores: list[float] = []
+
+    for c in candidates:
+        c_int = int(c)
+        lo = max(0, c_int - half_win)
+        hi = min(n_samples, c_int + half_win + 1)
+        seg = signal[lo:hi]
+        if seg.size == 0:
             continue
-        pos_rel = int(np.argmax(win))
-        neg_rel = int(np.argmin(win))
-        pos_val = float(win[pos_rel])
-        neg_mag = float(-win[neg_rel])
+        pos_scores.append(float(np.max(seg)))
+        neg_scores.append(float(-np.min(seg)))
 
-        if dominant_sign == 0:
-            if pos_val >= neg_mag:
-                dominant_sign = 1
-                chosen = start + pos_rel
-            else:
-                dominant_sign = -1
-                chosen = start + neg_rel
-        elif dominant_sign > 0:
-            if neg_mag > 1.5 * max(pos_val, 0.0):
-                dominant_sign = -1
-                chosen = start + neg_rel
-            else:
-                chosen = start + pos_rel
+    if not pos_scores:
+        return np.array([], dtype=int)
+
+    med_pos = float(np.median(pos_scores))
+    med_neg = float(np.median(neg_scores))
+    prefer_pos = med_pos >= 0.85 * med_neg
+
+    refined: list[int] = []
+    min_sep = max(1, int(round(0.180 * fs)))
+    for c in candidates:
+        c_int = int(c)
+        lo = max(0, c_int - half_win)
+        hi = min(n_samples, c_int + half_win + 1)
+        seg = signal[lo:hi]
+        if seg.size == 0:
+            continue
+        if prefer_pos:
+            idx = lo + int(np.argmax(seg))
+            if float(seg[idx - lo]) < 0.25 * float(-np.min(seg)):
+                idx = lo + int(np.argmin(seg))
         else:
-            if pos_val > 1.5 * max(neg_mag, 0.0):
-                dominant_sign = 1
-                chosen = start + pos_rel
-            else:
-                chosen = start + neg_rel
+            idx = lo + int(np.argmin(seg))
+            if float(-seg[idx - lo]) < 0.25 * float(np.max(seg)):
+                idx = lo + int(np.argmax(seg))
 
-        refined.append(chosen)
+        if refined and (idx - refined[-1]) < min_sep:
+            if abs(float(signal[idx])) > abs(float(signal[refined[-1]])):
+                refined[-1] = idx
+        else:
+            refined.append(idx)
 
-    return np.unique(np.asarray(refined, dtype=int))
+    return np.asarray(refined, dtype=int)
 
 
 def _apply_adaptive_threshold_and_t_guard(
     envelope: np.ndarray,
     abs_diff: np.ndarray,
     fs: float,
-    refractory_ms: float,
-    t_wave_slope_ratio: float,
+    refractory_ms: float = 200.0,
+    t_wave_slope_ratio: float = 0.50,
     candidate_min_height: float = 0.0,
     max_half_width_samples: int | None = None,
     diagnostics_out: dict[str, int] | None = None,
     signal: np.ndarray | None = None,
     min_qrs_amp_mv: float = 0.15,
+    hf_ratios: np.ndarray | None = None,
 ) -> list[int]:
-    """Causal 8-peak median adaptive thresholding with pause-safe silence recovery and T-wave guard."""
+    """Pan-Tompkins-style adaptive dual-thresholding with 3-tier per-block floor & T-wave slope guard."""
     n_samples = len(envelope)
-    if n_samples < 4 or fs <= 0:
+    if n_samples < 4:
         return []
+
     if not np.all(np.isfinite(envelope)):
         envelope = np.nan_to_num(envelope, nan=0.0, posinf=0.0, neginf=0.0)
     if not np.all(np.isfinite(abs_diff)):
@@ -79,33 +92,54 @@ def _apply_adaptive_threshold_and_t_guard(
     hard_ref_samples = max(1, int(round((refractory_ms / 1000.0) * fs)))
     rad40 = max(1, int(round(0.040 * fs)))
 
-    effective_min_amp_mv = float(min_qrs_amp_mv)
-    if signal is not None and effective_min_amp_mv > 0.0 and n_samples >= 4:
-        block_len = max(4, int(round(2.0 * fs)))
-        n_blocks = max(1, n_samples // block_len)
-        sample_blocks = min(30, n_blocks)
-        step = max(1, n_blocks // sample_blocks)
-        ptps: list[float] = []
-        for bi in range(0, n_blocks, step):
-            seg = signal[bi * block_len : min(n_samples, (bi + 1) * block_len)]
-            if seg.size >= 4:
-                seg_clean = seg[np.isfinite(seg)]
-                if seg_clean.size >= 4:
-                    ptps.append(float(np.max(seg_clean) - np.min(seg_clean)))
-        if ptps:
-            p75_p2p = float(np.percentile(ptps, 75))
-            # Scale down floor only on genuinely low-amplitude ECGs (0.045..0.40 mV);
-            # keep full 0.15 mV EC13 floor on normal-gain ECGs and pure flatlines (<0.045 mV).
-            if 0.045 <= p75_p2p < 0.40:
-                effective_min_amp_mv = max(0.035, min(effective_min_amp_mv, 0.35 * p75_p2p))
+    base_floor = float(min_qrs_amp_mv)
+    block_len = max(4, int(round(2.0 * fs)))
+    n_blocks = max(1, (n_samples + block_len - 1) // block_len)
+    block_floors = np.full(n_blocks, base_floor, dtype=np.float64)
+    block_tier3 = np.zeros(n_blocks, dtype=bool)
+
+    if signal is not None and base_floor > 0.0 and n_samples >= 4:
+        hf_arr = np.asarray(hf_ratios, dtype=np.float32) if hf_ratios is not None else None
+        for bi in range(n_blocks):
+            b_start = bi * block_len
+            b_end = min(n_samples, b_start + block_len)
+            seg = signal[b_start:b_end]
+            if seg.size < 4:
+                continue
+            seg_clean = seg[np.isfinite(seg)]
+            if seg_clean.size < 4:
+                continue
+            block_p2p = float(np.max(seg_clean) - np.min(seg_clean))
+            med_b = float(np.median(seg_clean))
+            mad_base = float(np.median(np.abs(seg_clean - med_b))) + 1e-4
+            snr_b = block_p2p / mad_base
+            hf_b = float(hf_arr[bi]) if (hf_arr is not None and bi < len(hf_arr)) else 0.0
+            centered = seg_clean - float(np.mean(seg_clean))
+            var_b = float(np.mean(centered * centered))
+            kurt_b = float(np.mean(centered**4) / (var_b * var_b) - 3.0) if var_b > 1e-12 else 0.0
+
+            # Strict evaluation precedence: Tier 3 (Severe Broadband Artifact) -> Tier 1 (Clean Low-Amp) -> Tier 2
+            if (block_p2p >= 0.045 and snr_b < 3.0) or (hf_b > 0.65 and kurt_b < 0.5 and snr_b < 10.5):
+                block_tier3[bi] = True
+                block_floors[bi] = max(base_floor, 6.0 * mad_base)
+            elif 0.045 <= block_p2p < 0.40 and snr_b >= 6.0 and hf_b <= 0.35:
+                block_floors[bi] = max(0.035, min(base_floor, 0.35 * block_p2p))
+            else:
+                block_floors[bi] = base_floor
+
+    def _block_index(sample_idx: int) -> int:
+        return min(n_blocks - 1, max(0, sample_idx) // block_len)
+
+    def _is_tier3(sample_idx: int) -> bool:
+        return bool(block_tier3[_block_index(sample_idx)])
 
     def _passes_amp_floor(sample_idx: int) -> bool:
-        if signal is None or effective_min_amp_mv <= 0.0:
+        if signal is None or base_floor <= 0.0:
             return True
         win = signal[max(0, sample_idx - rad40) : min(n_samples, sample_idx + rad40 + 1)]
         if win.size == 0:
             return False
-        return float(np.max(win) - np.min(win)) >= effective_min_amp_mv
+        return float(np.max(win) - np.min(win)) >= float(block_floors[_block_index(sample_idx)])
 
     # Refractory-separated peak seeding over initial <=4s window (immune to both single spikes and MAD-clipping)
     init_n = min(n_samples, max(10, int(round(4.0 * fs))))
@@ -137,10 +171,17 @@ def _apply_adaptive_threshold_and_t_guard(
         cand_kwargs["height"] = candidate_min_height
     candidates, _ = find_peaks(envelope, **cand_kwargs)
 
+    def _beat_p2p(sample_idx: int) -> float:
+        if signal is None:
+            return 0.0
+        win = signal[max(0, sample_idx - rad40) : min(n_samples, sample_idx + rad40 + 1)]
+        return float(np.max(win) - np.min(win)) if win.size > 0 else 0.0
+
     accepted: list[int] = []
     rr_history: list[float] = []
     mean_rr = 0.8 * fs
-    prev_r_slope = 0.0
+    r_slope_buf: deque[float] = deque(maxlen=8)
+    r_amp_buf: deque[float] = deque(maxlen=8)
     refractory_rejected = 0
     t_wave_rejected = 0
     init_silence_samples = int(round(4.0 * fs))
@@ -170,12 +211,19 @@ def _apply_adaptive_threshold_and_t_guard(
         spki = max(float(np.median(qrs_peaks_buf)), 2.0 * npki, 1e-6)
         thr1 = npki + 0.25 * (spki - npki)
         thr2 = max(0.4 * thr1, npki + 0.10 * (spki - npki))
-        soft_zone_end = int(round(np.clip(0.45 * mean_rr, 0.280 * fs, 0.480 * fs)))
+        eff_thr1 = 2.0 * thr1 if _is_tier3(cp) else thr1
+        ref_rr = float(np.median(rr_history)) if rr_history else mean_rr
+        soft_zone_end = int(round(np.clip(0.45 * ref_rr, 0.360 * fs, 0.480 * fs)))
         cand_slope = float(np.max(abs_diff[max(0, cp - rad40) : min(n_samples, cp + rad40 + 1)]))
+        cand_amp = _beat_p2p(cp)
+        ref_r_slope = float(np.median(r_slope_buf)) if r_slope_buf else 0.0
+        ref_r_amp = float(np.median(r_amp_buf)) if r_amp_buf else 0.0
 
-        if val >= thr1 and _passes_amp_floor(cp):
-            if accepted and (cp - accepted[-1]) <= soft_zone_end and prev_r_slope > 0.0:
-                if cand_slope < t_wave_slope_ratio * prev_r_slope:
+        if val >= eff_thr1 and _passes_amp_floor(cp):
+            if accepted and (cp - accepted[-1]) <= soft_zone_end and ref_r_slope > 0.0:
+                slope_too_low = cand_slope < t_wave_slope_ratio * ref_r_slope
+                amp_too_low = signal is not None and ref_r_amp > 0.0 and cand_amp < 0.55 * ref_r_amp
+                if slope_too_low or amp_too_low:
                     t_wave_rejected += 1
                     noise_peaks_buf.append(val)
                     continue
@@ -187,7 +235,9 @@ def _apply_adaptive_threshold_and_t_guard(
                 mean_rr = float(np.mean(rr_history))
             accepted.append(cp)
             qrs_peaks_buf.append(val)
-            prev_r_slope = cand_slope if prev_r_slope <= 0.0 else (0.5 * cand_slope + 0.5 * prev_r_slope)
+            r_slope_buf.append(cand_slope)
+            if signal is not None and cand_amp > 0.0:
+                r_amp_buf.append(cand_amp)
             last_decay_sample = cp
         else:
             noise_peaks_buf.append(val)
@@ -203,13 +253,15 @@ def _apply_adaptive_threshold_and_t_guard(
                     else max(0, cp - max_sb_samples)
                 )
 
-                # Standard thr2 search-back
+                # Standard thr2 search-back (Tier 3 severe-artifact candidates excluded)
                 sb_best_cp = -1
                 sb_best_val = -1.0
                 for j in range(idx_i - 1, -1, -1):
                     cand_j = int(candidates[j])
                     if cand_j <= min_sb_sample:
                         break
+                    if _is_tier3(cand_j):
+                        continue
                     v_j = float(envelope[cand_j])
                     if v_j >= thr2 and v_j > sb_best_val and _passes_amp_floor(cand_j):
                         sb_best_val = v_j
@@ -220,11 +272,15 @@ def _apply_adaptive_threshold_and_t_guard(
                     sb_slope = float(
                         np.max(abs_diff[max(0, sb_best_cp - rad40) : min(n_samples, sb_best_cp + rad40 + 1)])
                     )
+                    sb_amp = _beat_p2p(sb_best_cp)
                     t_guard_blocked = bool(
                         accepted
                         and (sb_best_cp - accepted[-1]) <= soft_zone_end
-                        and prev_r_slope > 0.0
-                        and sb_slope < t_wave_slope_ratio * prev_r_slope
+                        and ref_r_slope > 0.0
+                        and (
+                            sb_slope < t_wave_slope_ratio * ref_r_slope
+                            or (signal is not None and ref_r_amp > 0.0 and sb_amp < 0.55 * ref_r_amp)
+                        )
                     )
                     if not t_guard_blocked:
                         if accepted:
@@ -234,15 +290,16 @@ def _apply_adaptive_threshold_and_t_guard(
                             mean_rr = float(np.mean(rr_history))
                         accepted.append(sb_best_cp)
                         qrs_peaks_buf.append(sb_best_val)
-                        prev_r_slope = sb_slope if prev_r_slope <= 0.0 else (0.5 * sb_slope + 0.5 * prev_r_slope)
+                        r_slope_buf.append(sb_slope)
+                        if signal is not None and sb_amp > 0.0:
+                            r_amp_buf.append(sb_amp)
                         last_decay_sample = sb_best_cp
                         sb_accepted = True
 
-                # 1.4s silence fallback (Pan-Tompkins++ Rule-2 analogue: 1-beat median re-seed on sudden drops)
+                # 1.4s silence fallback (Tier 3 severe-artifact candidates excluded; never resets noise_peaks_buf on Tier 3)
                 if not sb_accepted and (
                     (accepted and (cp - accepted[-1]) > silence_limit) or in_lead_in_silence
                 ):
-                    # Use baseline npki_seed (not missed-beat-polluted npki) when signal-domain 150 uV floor is active
                     fb_noise_guard = 2.0 * npki_seed if signal is not None else 6.0 * npki
                     fb_thr = max(0.2 * thr2, fb_noise_guard, 1e-6)
                     fb_best_cp = -1
@@ -251,6 +308,8 @@ def _apply_adaptive_threshold_and_t_guard(
                         cand_j = int(candidates[j])
                         if cand_j <= min_sb_sample:
                             break
+                        if _is_tier3(cand_j):
+                            continue
                         v_j = float(envelope[cand_j])
                         if v_j >= fb_thr and v_j > fb_best_val and _passes_amp_floor(cand_j):
                             fb_best_val = v_j
@@ -260,11 +319,15 @@ def _apply_adaptive_threshold_and_t_guard(
                         fb_slope = float(
                             np.max(abs_diff[max(0, fb_best_cp - rad40) : min(n_samples, fb_best_cp + rad40 + 1)])
                         )
+                        fb_amp = _beat_p2p(fb_best_cp)
                         fb_t_blocked = bool(
                             accepted
                             and (fb_best_cp - accepted[-1]) <= soft_zone_end
-                            and prev_r_slope > 0.0
-                            and fb_slope < t_wave_slope_ratio * prev_r_slope
+                            and ref_r_slope > 0.0
+                            and (
+                                fb_slope < t_wave_slope_ratio * ref_r_slope
+                                or (signal is not None and ref_r_amp > 0.0 and fb_amp < 0.55 * ref_r_amp)
+                            )
                         )
                         if not fb_t_blocked:
                             if accepted:
@@ -275,7 +338,9 @@ def _apply_adaptive_threshold_and_t_guard(
                             accepted.append(fb_best_cp)
                             qrs_peaks_buf = deque([fb_best_val], maxlen=8)
                             noise_peaks_buf = deque([npki_seed], maxlen=8)
-                            prev_r_slope = fb_slope if prev_r_slope <= 0.0 else (0.5 * fb_slope + 0.5 * prev_r_slope)
+                            r_slope_buf.append(fb_slope)
+                            if signal is not None and fb_amp > 0.0:
+                                r_amp_buf.append(fb_amp)
                             last_decay_sample = fb_best_cp
                             sb_accepted = True
 
@@ -301,6 +366,7 @@ def detect_r_peaks_phasor_adaptive(
     refractory_ms: float = 200.0,
     t_wave_slope_ratio: float = 0.50,
     diagnostics_out: dict[str, int] | None = None,
+    hf_ratios: np.ndarray | None = None,
 ) -> np.ndarray:
     """Adaptive-scale, slope-conditioned Phasor Transform R-peak detector for ablation studies."""
     sig = np.asarray(filtered_signal, dtype=np.float64)
@@ -362,6 +428,7 @@ def detect_r_peaks_phasor_adaptive(
         max_half_width_samples=max_width_samples,
         diagnostics_out=diagnostics_out,
         signal=sig,
+        hf_ratios=hf_ratios,
     )
     return _refine_r_peaks_polarity_locked(sig, candidates, fs)
 
@@ -374,6 +441,7 @@ def detect_r_peaks(
     backend: str = "adaptive_derivative",
     t_wave_slope_ratio: float = 0.50,
     diagnostics_out: dict[str, int] | None = None,
+    hf_ratios: np.ndarray | None = None,
 ) -> np.ndarray:
     """Adaptive derivative-energy or slope-conditioned Phasor R-peak detection."""
     sig = np.asarray(filtered_signal, dtype=np.float64)
@@ -389,6 +457,7 @@ def detect_r_peaks(
             refractory_ms=refractory_ms,
             t_wave_slope_ratio=t_wave_slope_ratio,
             diagnostics_out=diagnostics_out,
+            hf_ratios=hf_ratios,
         )
 
     diff = np.diff(sig, prepend=sig[0])
@@ -405,5 +474,6 @@ def detect_r_peaks(
         t_wave_slope_ratio=t_wave_slope_ratio,
         diagnostics_out=diagnostics_out,
         signal=sig,
+        hf_ratios=hf_ratios,
     )
     return _refine_r_peaks_polarity_locked(sig, candidates, fs)

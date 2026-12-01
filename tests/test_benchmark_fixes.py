@@ -119,8 +119,8 @@ def test_qrs_searchback_bounded_on_long_silent_gap() -> None:
 
 def test_read_wfdb_format_310_roundtrip(tmp_path: Path) -> None:
     """Format 310 (3 signed 10-bit samples per 4 bytes) must decode exact multi-channel values."""
-    # Pack 6 samples (3 frames x 2 leads): [-511, 511, -1, 0, 123, -256]
-    vals = [-511, 511, -1, 0, 123, -256]
+    # Pack 6 samples (3 frames x 2 leads): [-512, 511, -1, 0, 123, -256]
+    vals = [-512, 511, -1, 0, 123, -256]
     raw_bytes = bytearray()
     for k in range(0, len(vals), 3):
         s0, s1, s2 = (v & 0x3FF for v in vals[k : k + 3])
@@ -142,7 +142,7 @@ def test_read_wfdb_format_310_roundtrip(tmp_path: Path) -> None:
     rec = read_wfdb(hea)
     assert rec.sampling_rate == 128.0
     assert rec.signals.shape == (2, 3)
-    expected = np.array([[-5.11, -0.01, 1.23], [5.11, 0.0, -2.56]], dtype=np.float32)
+    expected = np.array([[-5.12, -0.01, 1.23], [5.11, 0.0, -2.56]], dtype=np.float32)
     np.testing.assert_allclose(rec.signals, expected, atol=1e-4)
 
 
@@ -767,3 +767,332 @@ def test_v0914_bounded_streaming_annotation_manager() -> None:
     proxy = BeatArrayProxy(arr, fs=250.0, lead_names=["II"], as_classified=True)
     mgr = _build_annotation_manager(proxy, author="TEST", max_normal_annotations=200, max_ectopic_annotations=300)
     assert len(mgr.annotations) == 500
+
+
+def test_v0915_pre_lpf_hf_ratio_fs_invariance_and_trailing_slice() -> None:
+    """Single-pass _condition_signal_and_noise_flags must handle 128/250/500 Hz, wander, and short tails."""
+    from repolaris.config import FilterConfig
+    from repolaris.detection.pipeline import _condition_signal_and_noise_flags
+
+    rng = np.random.default_rng(42)
+    fcfg = FilterConfig()
+    ratios_burst: list[float] = []
+    for fs in (128.0, 250.0, 500.0):
+        # Non-multiple of 2s (4.01s -> short trailing block with <= 2*k samples at 128 Hz)
+        n = int(round(4.0 * fs)) + 1
+        t = np.arange(n, dtype=np.float64) / fs
+        wander = 1.5 * np.sin(2.0 * np.pi * 0.2 * t)
+        sig = wander + 0.02 * rng.standard_normal(n)
+        # Clean QRS in block 0, heavy EMG burst in block 1
+        for c_sec in (0.5, 1.3):
+            c = int(round(c_sec * fs))
+            w = max(2, int(round(0.02 * fs)))
+            sig[c - w : c + w] += 1.0 * np.hanning(2 * w)
+        b1_s = int(round(2.0 * fs))
+        b1_e = int(round(4.0 * fs))
+        sig[b1_s:b1_e] += 0.35 * np.sin(2.0 * np.pi * 42.0 * t[b1_s:b1_e]) + 0.25 * rng.standard_normal(b1_e - b1_s)
+
+        clean, hf = _condition_signal_and_noise_flags(sig, fs, fcfg)
+        assert len(clean) == n
+        assert len(hf) == 3  # ceil(n / 2s)
+        assert np.all(np.isfinite(hf))
+        assert float(hf[2]) == 0.0  # trailing 1-sample block guarded to 0.0
+        assert float(hf[1]) > float(hf[0]) * 2.0
+        ratios_burst.append(float(hf[1]))
+
+    assert max(ratios_burst) / max(min(ratios_burst), 1e-6) < 4.0
+
+
+def test_v0915_three_tier_block_floor_and_tier3_searchback_exclusion() -> None:
+    """Tier 1 detects 0.10 mV clean beats; Tier 3 suppresses >0.15 mV EMG bursts even in search-back."""
+    from repolaris.detection.qrs import detect_r_peaks
+
+    fs = 250.0
+    rng = np.random.default_rng(7)
+    n = int(12.0 * fs)
+    sig = np.zeros(n, dtype=np.float64)
+    # Blocks 0..2 (0..6s): clean low-amp 0.10 mV beats every 0.8s
+    for k in range(1, 7):
+        c = int(round(k * 0.8 * fs))
+        sig[c - 4 : c + 4] += 0.10 * np.hanning(8)
+    # Blocks 3..5 (6..12s): severe >0.20 mV high-frequency artifact storm
+    b3 = int(6.0 * fs)
+    sig[b3:] = 0.22 * rng.standard_normal(n - b3)
+
+    hf_ratios = np.array([0.05, 0.05, 0.05, 0.90, 0.90, 0.90], dtype=np.float32)
+    peaks = detect_r_peaks(sig, fs=fs, hf_ratios=hf_ratios)
+    clean_peaks = [int(pk) for pk in peaks if pk < b3]
+    noisy_peaks = [int(pk) for pk in peaks if pk >= b3]
+    assert len(clean_peaks) >= 5
+    assert len(noisy_peaks) == 0
+
+
+def test_v0915_unclamped_s_wave_width_and_bbb_safe_pvc_gate() -> None:
+    """Unclamped S-wave estimator captures 90ms post-R PVC while BBB baseline remains NORMAL."""
+    from repolaris.detection.classifier import BeatClass
+    from repolaris.detection.hamilton_classifier import HamiltonBeatClassifier, _estimate_qrs_duration_ms
+
+    fs = 250.0
+    n = int(20.0 * fs)
+    sig = np.zeros(n, dtype=np.float64)
+    r_peaks: list[int] = []
+    q_onsets: list[int] = []
+
+    # 12 normal beats (narrow 60 ms QRS) + 1 broad biphasic PVC at beat 8 (95 ms post-R S-wave)
+    for k in range(13):
+        r = int(round((1.0 + k * 0.9) * fs))
+        if k == 8:
+            r -= int(round(0.25 * fs))  # premature
+            q_on = r - int(round(0.035 * fs))
+            # Positive R spike + deep broad negative S-wave extending +90 ms post-R
+            r_w = int(round(0.025 * fs))
+            sig[r - r_w : r + r_w] += 0.8 * np.hanning(2 * r_w)
+            s_start = r + int(round(0.015 * fs))
+            s_len = int(round(0.085 * fs))
+            sig[s_start : s_start + s_len] -= 1.2 * np.hanning(s_len)
+        else:
+            q_on = r - int(round(0.025 * fs))
+            w = int(round(0.025 * fs))
+            sig[r - w : r + w] += 1.0 * np.hanning(2 * w)
+        r_peaks.append(r)
+        q_onsets.append(q_on)
+
+    dur_normal = _estimate_qrs_duration_ms(sig, r_peaks[2], q_onsets[2], fs)
+    dur_pvc = _estimate_qrs_duration_ms(sig, r_peaks[8], q_onsets[8], fs)
+    assert dur_pvc > 110.0
+    assert dur_pvc > dur_normal + 30.0
+
+    clf = HamiltonBeatClassifier(fs=fs)
+    classified, _ = clf.classify_recording(
+        sig, np.array(r_peaks, dtype=np.int64), q_onsets=np.array(q_onsets, dtype=np.int64)
+    )
+    assert classified[8].beat_class == BeatClass.PVC
+    assert clf.templates[0].mean_signed_area > 0.0
+    assert clf.templates[0].dominant_polarity == 1
+
+
+def test_v0915_chunk_local_core_bounds_prevents_overlap_mutation() -> None:
+    """Beats outside chunk-local core_bounds must be classified read-only without mutating state."""
+    from repolaris.detection.hamilton_classifier import HamiltonBeatClassifier
+
+    fs = 250.0
+    n = int(12.0 * fs)
+    sig = np.zeros(n, dtype=np.float64)
+    r_peaks = np.array([int(round((1.0 + k * 0.8) * fs)) for k in range(12)], dtype=np.int64)
+    for r in r_peaks:
+        sig[r - 5 : r + 5] += 1.0 * np.hanning(10)
+
+    clf = HamiltonBeatClassifier(fs=fs)
+    # Seed state on core [0, 1500) -> beats at 1.0, 1.8, 2.6, 3.4, 4.2, 5.0, 5.8s (7 beats)
+    clf.classify_recording(sig, r_peaks, reset_state=True, core_bounds=(0, 1500))
+    count_after_core = sum(t.count for t in clf.templates)
+    gidx_after_core = clf._global_beat_idx
+    assert count_after_core == 7
+    assert gidx_after_core == 7
+
+    # Re-run with empty core_bounds -> zero state mutation
+    clf.classify_recording(sig, r_peaks, reset_state=False, core_bounds=(0, 0))
+    assert sum(t.count for t in clf.templates) == count_after_core
+    assert clf._global_beat_idx == gidx_after_core
+
+
+def test_v0915_vectorized_stream_events_cap_and_hourly_pauses() -> None:
+    """Vectorized events cap preserves MAX_HR/MIN_HR/CRITICAL/PAUSE and hourly trends keep exact pauses."""
+    from repolaris.detection.events import detect_clinical_events
+    from repolaris.detection.pipeline import BEAT_DTYPE, BeatArrayProxy
+    from repolaris.detection.trends import generate_hourly_trends
+
+    fs = 250.0
+    n_beats = 5000
+    arr = np.zeros(n_beats, dtype=BEAT_DTYPE)
+    arr["r_peak_sample"] = np.arange(n_beats, dtype=np.int64) * int(0.8 * fs)
+    arr["rr_sec"] = 0.8
+    arr["qt_sec"] = 0.38
+    arr["beat_class_code"] = 2  # 5000 PVCs to trigger truncation
+    arr["rr_sec"][100] = 2.8  # CRITICAL pause
+    arr["rr_sec"][200] = 2.2  # WARNING pause
+
+    proxy_b = BeatArrayProxy(arr, fs=fs, as_classified=False)
+    proxy_c = BeatArrayProxy(arr, fs=fs, as_classified=True)
+    stats: dict[str, object] = {}
+    evs = detect_clinical_events(proxy_b, fs=fs, max_events=50, stats_out=stats)
+    assert len(evs) == 50
+    assert stats["events_truncated"] is True
+    assert int(stats["total_events_detected"]) >= 5004
+    ev_types = {e.event_type for e in evs}
+    assert {"MAX_HR", "MIN_HR", "PAUSE"}.issubset(ev_types)
+
+    trends = generate_hourly_trends(proxy_c, events=None, total_duration_sec=4000.0)
+    assert trends.total_pauses == 2
+    assert trends.max_pause_sec == 2.8
+
+
+def test_v0916_nan_interpolation_prevents_chunk_wipeout() -> None:
+    """Isolated NaN/Inf samples in raw ECG must be interpolated so IIR filtering preserves beats."""
+    from repolaris.config import FilterConfig
+    from repolaris.detection.pipeline import _condition_signal_and_noise_flags
+    from repolaris.detection.qrs import detect_r_peaks
+
+    fs = 250.0
+    n = int(10.0 * fs)
+    sig = np.zeros(n, dtype=np.float64)
+    for k in range(1, 12):
+        c = int(round(k * 0.8 * fs))
+        sig[c - 4 : c + 4] += 1.0 * np.hanning(8)
+    sig[500] = np.nan
+    sig[1200] = np.inf
+
+    clean, hf = _condition_signal_and_noise_flags(sig, fs, FilterConfig())
+    assert np.all(np.isfinite(clean))
+    peaks = detect_r_peaks(clean, fs=fs, hf_ratios=hf)
+    assert len(peaks) >= 10
+
+
+def test_v0916_kurtosis_gated_tier3_spares_spiky_qrs() -> None:
+    """Spiky QRS blocks with elevated hf_ratio must NOT trigger Tier 3 suppression."""
+    from repolaris.detection.qrs import detect_r_peaks
+
+    fs = 128.0
+    n = int(10.0 * fs)
+    sig = np.zeros(n, dtype=np.float64)
+    for k in range(1, 11):
+        c = int(round(k * 0.85 * fs))
+        sig[c - 3 : c + 3] += 0.8 * np.hanning(6)
+
+    # Simulate moderate-high hf_ratio=0.70 on spiky QRS blocks (high kurtosis, high SNR)
+    hf_ratios = np.full(5, 0.70, dtype=np.float32)
+    peaks = detect_r_peaks(sig, fs=fs, hf_ratios=hf_ratios)
+    assert len(peaks) >= 9
+
+
+def test_v0916_t_wave_amp_guard_rejects_secondary_peaks_in_360ms_window() -> None:
+    """Low-amplitude secondary peaks 280-340ms post-R must be rejected without poisoning slope/amp refs."""
+    from repolaris.detection.qrs import detect_r_peaks
+
+    fs = 250.0
+    n = int(12.0 * fs)
+    sig = np.zeros(n, dtype=np.float64)
+    for k in range(1, 13):
+        c = int(round(k * 0.9 * fs))
+        sig[c - 5 : c + 5] += 1.2 * np.hanning(10)
+        # Sharp secondary peak 310 ms after R at 40% amplitude (would pass slope-only if EMA poisoned)
+        t_pos = c + int(round(0.310 * fs))
+        if t_pos + 6 < n:
+            sig[t_pos - 4 : t_pos + 4] += 0.45 * np.hanning(8)
+
+    peaks = detect_r_peaks(sig, fs=fs)
+    assert 10 <= len(peaks) <= 13
+
+
+def test_v0916_auto_lead_initializes_from_chunk0_and_switches_on_superior_ksqi(monkeypatch) -> None:
+    """lead='auto' initializes from Chunk 0 recommended_lead and upgrades on 2 consecutive superior chunks."""
+    from repolaris.detection import pipeline
+
+    selected_leads: list[int] = []
+    orig_analyze = pipeline.analyze_ecg
+
+    def spy_analyze(sig_1d, *args, **kwargs):
+        # Lead 0 has amp ~0.5, Lead 1 has amp ~2.0 -> distinguish by max abs
+        selected_leads.append(1 if float(np.max(np.abs(sig_1d))) > 1.2 else 0)
+        return orig_analyze(sig_1d, *args, **kwargs)
+
+    call_idx = {"n": 0}
+
+    def fake_rank(raw_chunk, fs, conditioned_leads=None):
+        names = list(raw_chunk.keys())
+        idx = call_idx["n"]
+        call_idx["n"] += 1
+        if idx == 0:
+            # Chunk 0: Lead 1 is immediately recommended
+            return {
+                "quorum_passed": True,
+                "recommended_lead": names[1],
+                "per_lead": {
+                    names[0]: {"passed_absolute_gate": True, "voting_index": -4.0, "ksqi": 0.2, "non_flat_ratio": 1.0},
+                    names[1]: {"passed_absolute_gate": True, "voting_index": 4.0, "ksqi": 8.0, "non_flat_ratio": 1.0},
+                },
+            }
+        # Chunks 1..2: Lead 0 becomes decisively superior even though Lead 1 still passes absolute gate
+        return {
+            "quorum_passed": True,
+            "recommended_lead": names[0],
+            "per_lead": {
+                names[0]: {"passed_absolute_gate": True, "voting_index": 5.0, "ksqi": 9.0, "non_flat_ratio": 1.0},
+                names[1]: {"passed_absolute_gate": True, "voting_index": -3.0, "ksqi": 0.5, "non_flat_ratio": 1.0},
+            },
+        }
+
+    monkeypatch.setattr(pipeline, "analyze_ecg", spy_analyze)
+    monkeypatch.setattr(pipeline, "rank_leads_two_stage", fake_rank)
+
+    fs = 250.0
+    n_tot = int(90 * fs)
+    l0 = np.zeros(n_tot, dtype=np.float32)
+    l1 = np.zeros(n_tot, dtype=np.float32)
+    for k in range(1, 108):
+        c = int(k * 0.8 * fs)
+        if c + 10 < n_tot:
+            l0[c - 5 : c + 5] = np.hanning(10).astype(np.float32) * 0.6
+            l1[c - 5 : c + 5] = np.hanning(10).astype(np.float32) * 2.0
+    multi = np.vstack([l0, l1])
+
+    pipeline.analyze_ecg_stream(multi, fs=fs, chunk_duration_sec=30.0, overlap_sec=2.0, lead="auto")
+    assert selected_leads[0] == 1  # Initialized to Lead 1 on Chunk 0
+    assert selected_leads[-1] == 0  # Switched to Lead 0 after 2 superior chunks
+
+
+def test_v0916_duplicate_lead_names_disambiguated_in_auto_stream(monkeypatch) -> None:
+    """Duplicate WFDB lead names like ['ECG', 'ECG'] must be disambiguated so lead='auto' can pick Lead 1."""
+    from repolaris.detection import pipeline
+
+    seen_rank_keys: list[list[str]] = []
+    selected_leads: list[int] = []
+    orig_analyze = pipeline.analyze_ecg
+
+    def spy_analyze(sig_1d, *args, **kwargs):
+        selected_leads.append(1 if float(np.max(np.abs(sig_1d))) > 1.2 else 0)
+        return orig_analyze(sig_1d, *args, **kwargs)
+
+    def spy_rank(raw_chunk, fs, conditioned_leads=None):
+        keys = list(raw_chunk.keys())
+        seen_rank_keys.append(keys)
+        return {
+            "quorum_passed": True,
+            "recommended_lead": keys[1],
+            "per_lead": {
+                keys[0]: {"passed_absolute_gate": True, "voting_index": -4.0, "ksqi": 0.1, "non_flat_ratio": 1.0},
+                keys[1]: {"passed_absolute_gate": True, "voting_index": 4.0, "ksqi": 9.0, "non_flat_ratio": 1.0},
+            },
+        }
+
+    fs = 250.0
+    n_tot = int(60 * fs)
+    l0 = np.zeros(n_tot, dtype=np.float32)
+    l1 = np.zeros(n_tot, dtype=np.float32)
+    for k in range(1, 70):
+        c = int(k * 0.8 * fs)
+        if c + 10 < n_tot:
+            l0[c - 5 : c + 5] = np.hanning(10).astype(np.float32) * 0.5
+            l1[c - 5 : c + 5] = np.hanning(10).astype(np.float32) * 2.0
+    multi = np.vstack([l0, l1])
+
+    def fake_iter(*args, **kwargs):
+        yield {
+            "chunk_index": 0,
+            "start_sample": 0,
+            "end_sample": n_tot,
+            "core_start_sample": 0,
+            "core_end_sample": n_tot,
+            "signal": multi,
+            "fs": fs,
+            "total_samples": n_tot,
+            "metadata": {"lead_names": ["ECG", "ECG"]},
+        }
+
+    monkeypatch.setattr(pipeline, "analyze_ecg", spy_analyze)
+    monkeypatch.setattr(pipeline, "rank_leads_two_stage", spy_rank)
+    monkeypatch.setattr(pipeline, "_iter_array_chunks", fake_iter)
+
+    pipeline.analyze_ecg_stream(multi, fs=fs, chunk_duration_sec=60.0, overlap_sec=2.0, lead="auto")
+    assert seen_rank_keys and seen_rank_keys[0] == ["ECG_1", "ECG_2"]
+    assert selected_leads == [1]

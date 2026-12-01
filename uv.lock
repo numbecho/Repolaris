@@ -2416,7 +2416,7 @@ wheels = [
 
 [[package]]
 name = "repolaris"
-version = "0.9.14"
+version = "0.9.17"
 source = { editable = "." }
 dependencies = [
     { name = "cbor2" },

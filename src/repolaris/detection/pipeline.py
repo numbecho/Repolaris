@@ -40,7 +40,6 @@ from repolaris.detection.classifier import (
     BeatFeatures,
     ClassifiedBeat,
     RhythmPattern,
-    classify_all_beats,
 )
 from repolaris.detection.dispersion import calculate_qt_dispersion
 from repolaris.detection.circadian import analyze_circadian_repolarization
@@ -255,11 +254,65 @@ class BeatArrayProxy(Sequence):
         raise TypeError("BeatArrayProxy is read-only; copy the materialized beat dict before mutating.")
 
 
+def _sanitize_nonfinite(raw_arr: np.ndarray) -> np.ndarray:
+    """Linearly interpolates isolated NaN/Inf samples so IIR filters cannot poison entire chunks."""
+    arr = np.asarray(raw_arr, dtype=np.float64)
+    if arr.size == 0 or np.all(np.isfinite(arr)):
+        return arr
+    finite_mask = np.isfinite(arr)
+    if not np.any(finite_mask):
+        return np.zeros_like(arr, dtype=np.float64)
+    out = arr.copy()
+    idx = np.arange(arr.size, dtype=np.float64)
+    out[~finite_mask] = np.interp(idx[~finite_mask], idx[finite_mask], arr[finite_mask])
+    return out
+
+
 def _condition_signal(raw_arr: np.ndarray, fs: float, fcfg: FilterConfig) -> np.ndarray:
     """Applies the shared clinical conditioning chain (Q=30 notch -> 0.05-45 Hz bandpass -> median baseline)."""
-    notched = notch_filter(raw_arr, fs, freq=fcfg.notch_freq, q=fcfg.notch_quality)
+    safe = _sanitize_nonfinite(raw_arr)
+    notched = notch_filter(safe, fs, freq=fcfg.notch_freq, q=fcfg.notch_quality)
     filtered = bandpass_filter(notched, fs, fcfg)
     return remove_baseline_wander(filtered, fs)
+
+
+def _condition_signal_and_noise_flags(
+    raw_arr: np.ndarray,
+    fs: float,
+    fcfg: FilterConfig,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Single-pass conditioning returning (clean_signal, per-2s-block fs-invariant hf_ratios)."""
+    safe = _sanitize_nonfinite(raw_arr)
+    notched = notch_filter(safe, fs, freq=fcfg.notch_freq, q=fcfg.notch_quality)
+    filtered = bandpass_filter(notched, fs, fcfg)
+    clean = remove_baseline_wander(filtered, fs)
+
+    n_samples = len(clean)
+    block_len = max(4, int(round(2.0 * fs)))
+    n_blocks = max(1, (n_samples + block_len - 1) // block_len)
+    hf_ratios = np.zeros(n_blocks, dtype=np.float32)
+
+    k = max(1, int(round(fs / 128.0)))
+    if n_samples > 2 * k:
+        d2 = np.abs(notched[2 * k :] - 2.0 * notched[k:-k] + notched[: -2 * k])
+        n_d2 = len(d2)
+        for bi in range(n_blocks):
+            b_start = bi * block_len
+            b_end = min(n_samples, b_start + block_len)
+            d2_end = min(n_d2, b_end)
+            if d2_end <= b_start:
+                hf_ratios[bi] = 0.0
+                continue
+            d2_b = d2[b_start:d2_end]
+            clean_b = clean[b_start:b_end]
+            if d2_b.size == 0 or clean_b.size < 4:
+                hf_ratios[bi] = 0.0
+                continue
+            med_c = float(np.median(clean_b))
+            denom = float(np.percentile(np.abs(clean_b - med_c), 95)) + 1e-4
+            hf_ratios[bi] = np.float32(float(np.median(d2_b)) / denom)
+
+    return clean, hf_ratios
 
 
 def _apply_stream_rhythm_patterns(beat_arr: np.ndarray) -> None:
@@ -438,8 +491,19 @@ def _build_annotation_manager(
     return mgr
 
 
-def _compute_hrv_from_beats(beats: list[dict[str, Any]]) -> dict[str, Any] | None:
+def _compute_hrv_from_beats(beats: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
     """Extracts non-paced normal NN intervals (or falls back to physiological RR intervals) and computes HRV."""
+    if isinstance(beats, BeatArrayProxy):
+        arr = beats._arr
+        if len(arr) < 2:
+            return None
+        rr = arr["rr_sec"].astype(np.float64)
+        non_paced = (arr["flags"] & BEAT_FLAG_PACED) == 0
+        valid = non_paced & np.isfinite(rr) & (rr > 0.2)
+        nn_mask = valid & (arr["beat_class_code"] == 0)
+        hrv_arr = rr[nn_mask] * 1000.0 if int(np.sum(nn_mask)) >= 4 else rr[valid] * 1000.0
+        return compute_comprehensive_hrv(hrv_arr.tolist()) if len(hrv_arr) >= 2 else None
+
     nn_ms = [
         b["rr_sec"] * 1000.0
         for b in beats
@@ -483,6 +547,10 @@ def analyze_ecg(
     metadata: dict[str, Any] | None = None,
     auto_select_lead: bool = False,
     hamilton_clf: HamiltonBeatClassifier | None = None,
+    core_bounds: tuple[int, int] | None = None,
+    streaming_chunk_mode: bool = False,
+    capture_snapshot_metrics: bool = True,
+    pvc_support: str = "none",
 ) -> dict[str, Any]:
     """Executes the master diagnostic analysis pipeline on a raw ECG signal."""
     if config is None:
@@ -495,6 +563,7 @@ def analyze_ecg(
 
     raw_lead_dict: dict[str, np.ndarray] | None = None
     conditioned_cache: dict[str, np.ndarray] | None = None
+    hf_ratios_cache: dict[str, np.ndarray] | None = None
     if multi_lead_signals is not None:
         if isinstance(multi_lead_signals, dict):
             raw_lead_dict = {
@@ -513,11 +582,14 @@ def analyze_ecg(
             raw_lead_dict = {
                 ml_names[i]: _sanitize_raw_signal(ml_arr[i])[0] for i in range(ml_arr.shape[0])
             }
-        conditioned_cache = {
-            k: _condition_signal(v, fs, config.filter_cfg) for k, v in raw_lead_dict.items()
-        }
+        conditioned_cache = {}
+        hf_ratios_cache = {}
+        for k, v in raw_lead_dict.items():
+            c_sig, c_hf = _condition_signal_and_noise_flags(v, fs, config.filter_cfg)
+            conditioned_cache[k] = c_sig
+            hf_ratios_cache[k] = c_hf
 
-    clean_signal = _condition_signal(raw_signal, fs, config.filter_cfg)
+    clean_signal, hf_ratios = _condition_signal_and_noise_flags(raw_signal, fs, config.filter_cfg)
 
     if progress_callback:
         progress_callback(0.25, "Evaluating lead signal quality (SQI)...")
@@ -542,6 +614,8 @@ def analyze_ecg(
         if qrs_lead is not None and qrs_lead in conditioned_cache:
             raw_signal = raw_lead_dict[qrs_lead]
             clean_signal = conditioned_cache[qrs_lead]
+            if hf_ratios_cache is not None and qrs_lead in hf_ratios_cache:
+                hf_ratios = hf_ratios_cache[qrs_lead]
             _, is_flatline = _sanitize_raw_signal(raw_signal)
             sqi_metrics = lead_voting["per_lead"].get(qrs_lead, sqi_metrics)
 
@@ -582,6 +656,7 @@ def analyze_ecg(
                 diagnostics_out=(
                     qrs_diag if (idx_l == 0 and getattr(config.detection_cfg, "collect_diagnostics", False)) else None
                 ),
+                hf_ratios=hf_ratios_cache.get(lk) if hf_ratios_cache is not None else None,
             )
             if idx_l == 0:
                 primary_peaks = pk
@@ -633,6 +708,7 @@ def analyze_ecg(
             backend=getattr(config.detection_cfg, "qrs_backend", "adaptive_derivative"),
             t_wave_slope_ratio=getattr(config.detection_cfg, "t_wave_slope_ratio", 0.50),
             diagnostics_out=qrs_diag if getattr(config.detection_cfg, "collect_diagnostics", False) else None,
+            hf_ratios=hf_ratios,
         )
 
     if (
@@ -758,28 +834,23 @@ def analyze_ecg(
         progress_callback(0.75, "Classifying beats and ectopic rhythm patterns...")
     q_onsets_arr = np.array(q_onsets_list, dtype=np.int64)
     t_ends_arr = np.array(t_ends_list, dtype=np.int64)
-    classified_beats, ectopic_summary = classify_all_beats(
-        signal=clean_signal,
-        r_peaks=r_peaks,
-        q_onsets=q_onsets_arr,
-        t_ends=t_ends_arr,
-        fs=fs,
-    )
     reuse_hamilton = hamilton_clf is not None
-    active_hamilton = hamilton_clf if reuse_hamilton else HamiltonBeatClassifier(fs=fs)
-    hamilton_beats, hamilton_summary = active_hamilton.classify_recording(
+    active_hamilton = hamilton_clf if reuse_hamilton else HamiltonBeatClassifier(fs=fs, pvc_support=pvc_support)
+    classified_beats, ectopic_summary = active_hamilton.classify_recording(
         signal=clean_signal,
         r_peaks=r_peaks,
         q_onsets=q_onsets_arr,
         t_ends=t_ends_arr,
         reset_state=not reuse_hamilton,
+        core_bounds=core_bounds,
     )
-    ectopic_summary["template_cluster_count"] = hamilton_summary.get("template_cluster_count", 1)
-    ectopic_summary["af_stabilized"] = hamilton_summary.get("af_stabilized", False)
-    ectopic_summary["algorithm"] = "ANSI/AAMI EC57 + Hamilton (2002) OSEA"
-    if hamilton_summary.get("af_stabilized", False):
-        classified_beats = hamilton_beats
-        ectopic_summary.update(hamilton_summary)
+    rhythm_patterns_cnt: dict[str, int] = {}
+    for cb_item in classified_beats:
+        rp_val = cb_item.rhythm_pattern.value
+        rhythm_patterns_cnt[rp_val] = rhythm_patterns_cnt.get(rp_val, 0) + 1
+    ectopic_summary["rhythm_patterns"] = rhythm_patterns_cnt
+    ectopic_summary["vt_runs"] = rhythm_patterns_cnt.get(RhythmPattern.VT_RUN.value, 0)
+    ectopic_summary["couplet_episodes"] = rhythm_patterns_cnt.get(RhythmPattern.COUPLET.value, 0)
 
     beat_class_codes: list[str] = []
     for i, cb in enumerate(classified_beats):
@@ -807,6 +878,61 @@ def analyze_ecg(
         r_peaks=r_peaks,
         sqi_passed=bool(sqi_metrics.get("passed_absolute_gate", True)),
     )
+    if streaming_chunk_mode:
+        p_wave_metrics = (
+            analyze_p_waves_and_av_block(
+                clean_signal,
+                fs=fs,
+                beats=beats,
+                r_peaks=r_peaks,
+                af_report=af_dict,
+            )
+            if capture_snapshot_metrics
+            else None
+        )
+        edr_metrics = (
+            compute_ecg_derived_respiration(
+                clean_signal,
+                fs=fs,
+                r_peaks=r_peaks,
+                beats=beats,
+            )
+            if capture_snapshot_metrics
+            else None
+        )
+        t_morphology_metrics = (
+            compute_t_wave_morphology(
+                clean_signal,
+                fs=fs,
+                r_peaks=r_peaks,
+                beats=beats,
+                multi_lead_signals=multi_lead_signals,
+                lead_names=lead_names,
+                config=config.detection_cfg,
+            )
+            if capture_snapshot_metrics
+            else None
+        )
+        twa_metrics = {
+            "spectral": None,
+            "mma": compute_mma_twa(clean_signal, fs, r_peaks),
+        }
+        return {
+            "fs": float(fs),
+            "clean_signal": clean_signal,
+            "r_peaks": r_peaks,
+            "beats": beats,
+            "classified_beats": classified_beats,
+            "ectopic_summary": ectopic_summary,
+            "sqi": sqi_metrics,
+            "twa": twa_metrics,
+            "t_morphology": t_morphology_metrics,
+            "p_wave": p_wave_metrics,
+            "edr": edr_metrics,
+            "pacemaker": pacemaker_report,
+            "st_segment": st_metrics,
+        }
+
     p_wave_metrics = analyze_p_waves_and_av_block(
         clean_signal,
         fs=fs,
@@ -978,11 +1104,12 @@ def _iter_array_chunks(
 def analyze_ecg_stream(
     signal_or_path: np.ndarray | str,
     fs: float = 500.0,
-    lead: str | int = 0,
+    lead: str | int = "auto",
     chunk_duration_sec: float | None = None,
     overlap_sec: float = 5.0,
     config: ECGConfig | None = None,
     progress_callback: Callable[[float, str], None] | None = None,
+    pvc_support: str = "none",
 ) -> dict[str, Any]:
     """Executes chunked out-of-core ECG analysis across continuous multi-hour Holter recordings."""
     from repolaris.io.ecg_loader import stream_ecg_chunks
@@ -991,11 +1118,7 @@ def analyze_ecg_stream(
         config = ECGConfig(sampling_rate=fs)
 
     auto_lead_mode = isinstance(lead, str) and lead.strip().lower() == "auto"
-    eff_chunk_sec = (
-        float(chunk_duration_sec)
-        if chunk_duration_sec is not None
-        else (60.0 if auto_lead_mode else 300.0)
-    )
+    eff_chunk_sec = float(chunk_duration_sec) if chunk_duration_sec is not None else 300.0
     loader_lead: str | int = "all" if auto_lead_mode else lead
 
     chunk_iter = (
@@ -1026,7 +1149,9 @@ def analyze_ecg_stream(
     last_r_peak = -1
 
     active_lead_idx = 0
+    lead_initialized = False
     consec_bad_chunks = 0
+    consec_superior_chunks = 0
     stream_hamilton_clf: HamiltonBeatClassifier | None = None
     stream_hamilton_lead: int | None = None
     stream_hamilton_fs: float | None = None
@@ -1065,30 +1190,57 @@ def analyze_ecg_stream(
             }
             raw_chunk = {lead_names_list[i]: sig_win[i] for i in range(n_ch_leads)}
             chunk_vote = rank_leads_two_stage(raw_chunk, fs=actual_fs, conditioned_leads=cond_chunk)
-            act_name = lead_names_list[active_lead_idx]
-            act_sqi = chunk_vote["per_lead"].get(act_name, {})
-            is_flat_sat = (
-                float(act_sqi.get("non_flat_ratio", 0.0)) < 0.80
-                or float(np.std(sig_win[active_lead_idx])) <= 1e-6
-            )
-            passed_act = bool(act_sqi.get("passed_absolute_gate", False))
+            best_name = chunk_vote.get("recommended_lead")
+            if not lead_initialized:
+                lead_initialized = True
+                init_target = best_name if (chunk_vote["quorum_passed"] and best_name in lead_names_list) else chunk_vote.get("fallback_lead")
+                if init_target in lead_names_list:
+                    active_lead_idx = lead_names_list.index(init_target)
+            else:
+                act_name = lead_names_list[active_lead_idx]
+                act_sqi = chunk_vote["per_lead"].get(act_name, {})
+                is_flat_sat = (
+                    float(act_sqi.get("non_flat_ratio", 1.0)) < 0.80
+                    or float(np.std(sig_win[active_lead_idx])) <= 1e-6
+                )
+                passed_act = bool(act_sqi.get("passed_absolute_gate", False))
 
-            if chunk_vote["quorum_passed"]:
-                if is_flat_sat:
-                    best_name = chunk_vote["recommended_lead"]
-                    active_lead_idx = lead_names_list.index(best_name)
-                    consec_bad_chunks = 0
-                elif not passed_act:
-                    consec_bad_chunks += 1
-                    if consec_bad_chunks >= 2:
-                        best_name = chunk_vote["recommended_lead"]
+                if chunk_vote["quorum_passed"] and best_name in lead_names_list:
+                    best_sqi = chunk_vote["per_lead"].get(best_name, {})
+                    if is_flat_sat:
                         active_lead_idx = lead_names_list.index(best_name)
                         consec_bad_chunks = 0
+                        consec_superior_chunks = 0
+                    elif not passed_act:
+                        consec_bad_chunks += 1
+                        consec_superior_chunks = 0
+                        if consec_bad_chunks >= 2:
+                            active_lead_idx = lead_names_list.index(best_name)
+                            consec_bad_chunks = 0
+                    else:
+                        consec_bad_chunks = 0
+                        act_vi = float(act_sqi.get("voting_index", 0.0))
+                        best_vi = float(best_sqi.get("voting_index", 0.0))
+                        act_ksqi = float(act_sqi.get("ksqi", 0.0))
+                        best_ksqi = float(best_sqi.get("ksqi", 0.0))
+                        clearly_superior = (
+                            best_name != act_name
+                            and (
+                                (best_vi - act_vi >= 2.0 and best_ksqi > max(2.0, 2.0 * max(act_ksqi, 0.0)))
+                                or (act_ksqi < 1.5 and best_ksqi >= 3.0)
+                            )
+                        )
+                        if clearly_superior:
+                            consec_superior_chunks += 1
+                            if consec_superior_chunks >= 2:
+                                active_lead_idx = lead_names_list.index(best_name)
+                                consec_superior_chunks = 0
+                        else:
+                            consec_superior_chunks = 0
                 else:
-                    consec_bad_chunks = 0
-            else:
-                low_quality_epoch = True
-                consec_bad_chunks += 1
+                    low_quality_epoch = True
+                    consec_bad_chunks += 1
+                    consec_superior_chunks = 0
 
             sig_1d = sig_win[active_lead_idx]
         else:
@@ -1099,15 +1251,21 @@ def analyze_ecg_stream(
             or stream_hamilton_lead != active_lead_idx
             or stream_hamilton_fs != actual_fs
         ):
-            stream_hamilton_clf = HamiltonBeatClassifier(fs=actual_fs)
+            stream_hamilton_clf = HamiltonBeatClassifier(fs=actual_fs, pvc_support=pvc_support)
             stream_hamilton_lead = active_lead_idx
             stream_hamilton_fs = actual_fs
+        local_core_bounds = (max(0, core_start - w_start), max(0, core_end - w_start))
+        need_snapshot = (first_t_morph is None) or (not edr_list) or (not p_wave_list)
         res_win = analyze_ecg(
             sig_1d,
             fs=actual_fs,
             config=config,
             metadata=stream_meta,
             hamilton_clf=stream_hamilton_clf,
+            core_bounds=local_core_bounds,
+            streaming_chunk_mode=True,
+            capture_snapshot_metrics=need_snapshot,
+            pvc_support=pvc_support,
         )
         if preview_signal is None:
             preview_signal = res_win["clean_signal"][: min(len(res_win["clean_signal"]), int(actual_fs * 30))].copy()
@@ -1217,12 +1375,20 @@ def analyze_ecg_stream(
     }
     summary["ectopic_summary"] = ectopic_summary
 
-    events = detect_clinical_events(all_beats, fs=actual_fs)
+    event_stats: dict[str, Any] = {}
+    events = detect_clinical_events(
+        all_beats,
+        fs=actual_fs,
+        max_events=2000,
+        stats_out=event_stats,
+    )
+    summary["total_events_detected"] = int(event_stats.get("total_events_detected", len(events)))
+    summary["events_truncated"] = bool(event_stats.get("events_truncated", False))
     af_report = detect_atrial_fibrillation(r_peaks_arr, fs=actual_fs)
     rec_dur = float(total_len / actual_fs) if actual_fs > 0 else 0.0
     trends_report = generate_hourly_trends(
         all_classified,
-        events=[ev.to_dict() for ev in events],
+        events=None,
         total_duration_sec=rec_dur,
         af_episodes=af_report.episodes,
     )

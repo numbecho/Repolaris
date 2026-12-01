@@ -35,15 +35,16 @@ The internationalization engine resides in `src/repolaris/i18n.py`:
 
 ```
 src/repolaris/
-├── i18n.py                   # Central translation dictionary and I18nManager
+├── i18n.py                   # Central translation dictionary (275 keys) and locale helpers
 ├── app.py                    # GUI workstation importing tr(), set_locale()
 ```
 
 ### Key Components
 
-* **`SUPPORTED_LANGUAGES`:** Dictionary mapping ISO 639-1 language codes (e.g., `"es"`, `"fr"`, `"de"`) to their native display names.
-* **`TRANSLATIONS`:** Nested dictionary mapping language codes to key-value string pairs.
-* **`tr(key, **kwargs)`:** Helper function that looks up the translated string for the currently active locale. If a key is missing in the chosen language, it automatically falls back to the English baseline.
+* **`SUPPORTED_LANGUAGES`:** `dict[str, str]` mapping ISO 639-1 language codes (`"en"`, `"es"`, `"fr"`, `"de"`, `"pt"`) to their native display names.
+* **`TRANSLATIONS`:** Nested dictionary mapping language codes to key-value string pairs. At module load time, `src/repolaris/i18n.py` merges **107 additional keys** (out of 275 total keys) into `TRANSLATIONS` from six overlay dictionaries: `_EXTRA_QTRR_TRANSLATIONS` (21), `_EXTRA_UI_AUDIT_TRANSLATIONS` (36), `_EXTRA_V080_TRANSLATIONS` (21), `_EXTRA_V090_TRANSLATIONS` (19), `_EXTRA_V090_PHASE2_TRANSLATIONS` (8), and `_EXTRA_V096_TRANSLATIONS` (2).
+* **`tr(key, **kwargs)`:** Looks up the translated string for the active locale, automatically falling back to the English baseline if a key is missing.
+* **`set_locale(locale)` / `get_current_locale()` / `get_supported_locales()`:** Public helpers to switch and inspect active or available locales.
 
 ```python
 from repolaris.i18n import tr, set_locale
@@ -52,7 +53,7 @@ from repolaris.i18n import tr, set_locale
 set_locale("es")
 
 # Retrieve localized string
-label = tr("btn_open")  # Returns "📂 Abrir Registro"
+label = tr("btn_open")  # Returns "Importar"
 
 # Formatting with dynamic arguments
 msg = tr("adv_total_cycles", count=142)  # Returns "Total de Ciclos Analizados: 142"
@@ -62,25 +63,26 @@ msg = tr("adv_total_cycles", count=142)  # Returns "Total de Ciclos Analizados: 
 
 ## 4. How to Add a New Language to the UI (Step-by-Step)
 
-Want to add Italian (`it`), Portuguese (`pt`), Japanese (`ja`), or another language? Follow these four steps:
+Want to add Italian (`it`), Japanese (`ja`), or another language? Follow these four steps:
 
 ### Step 1: Register Language Code in `src/repolaris/i18n.py`
 
 Open `src/repolaris/i18n.py` and add your language to `SUPPORTED_LANGUAGES`:
 
 ```python
-SUPPORTED_LANGUAGES: Dict[str, str] = {
+SUPPORTED_LANGUAGES: dict[str, str] = {
     "en": "English",
     "es": "Español",
     "fr": "Français",
     "de": "Deutsch",
+    "pt": "Português",
     "it": "Italiano",      # <-- Add your new language
 }
 ```
 
-### Step 2: Add the Translation Dictionary
+### Step 2: Add Base & Overlay Translation Entries
 
-Copy the `TRANSLATIONS["en"]` dictionary block and paste it with your language code (e.g., `"it"`). Translate all values while **preserving exact dictionary keys and `{placeholder}` tokens**:
+Copy the `TRANSLATIONS["en"]` dictionary block under your new language code (e.g., `"it"`), **and** add matching entries for your language code in all six `_EXTRA_*_TRANSLATIONS` overlay dictionaries in `src/repolaris/i18n.py` (275 keys total). Translate all values while **preserving exact dictionary keys and `{placeholder}` tokens**:
 
 ```python
 TRANSLATIONS["it"] = {
@@ -88,32 +90,29 @@ TRANSLATIONS["it"] = {
     "demo_filename": "Demo del Ritmo Sintetico (72 BPM)",
     "channel_label": "Canale:",
     "language_label": "Lingua:",
-    "btn_open": "📂 Apri Registrazione",
-    "btn_open_tooltip": "Apri qualsiasi file ECG (.pecg, .ecg, .edf, .hea, .mat, .csv)",
-    "btn_demo": "⚡ Ritmo Demo",
-    "btn_demo_tooltip": "Genera ritmo ECG sintetico realistico (72 BPM)",
-    "btn_export": "📤 Esporta Caso (.pecg)",
-    # ... translate remaining keys ...
+    "btn_open": "Importa",
+    "btn_export": "Esporta Caso (.pecg)",
+    # ... translate remaining base keys + all 6 _EXTRA_*_TRANSLATIONS overlays ...
 }
 ```
 
-### Step 3: Register in GUI Language Dropdown (`src/repolaris/app.py`)
+### Step 3: Register in `SettingsDialog` (`src/repolaris/app.py`)
 
-In `src/repolaris/app.py`, add your code to `self.lang_codes`:
+The `QMenuBar` Languages submenu reads `SUPPORTED_LANGUAGES` dynamically, but `SettingsDialog.__init__` maintains an explicit list `self.lang_codes` in `src/repolaris/app.py`. Add your new code there:
 
 ```python
-self.lang_codes = ["en", "es", "fr", "de", "it"]
+self.lang_codes = ["en", "es", "fr", "de", "pt", "it"]
 ```
 
-### Step 4: Verify with Unit Tests
+### Step 4: Register & Verify in `tests/test_i18n.py`
 
-Run the automated test suite. The `test_dictionary_key_parity` test automatically verifies that your new language has zero missing keys:
+Add your new language code to the parity check tuple in `tests/test_i18n.py` (`test_dictionary_key_parity`, which currently checks `("es", "fr", "de", "pt")`), then run the test suite:
 
 ```bash
-python3 -m unittest tests/test_i18n.py
+uv run pytest tests/test_i18n.py -v
 ```
 
-If any key is missing, the test output will show the exact missing keys so you can fill them in!
+If any of the 275 keys is missing, the test output will list the exact missing keys so you can fill them in.
 
 ---
 
@@ -121,7 +120,7 @@ If any key is missing, the test output will show the exact missing keys so you c
 
 To translate wiki pages:
 
-1. Duplicate the target markdown file with the language code suffix (e.g., `Getting-Started.es.md`, `Architecture-Overview.fr.md`, or inside `wiki/i18n/<lang>/`).
+1. Duplicate the target markdown file in `docs/wiki/` (and mirror to `wiki/`) with the language code suffix (e.g., `Getting-Started.es.md`, `Architecture-Overview.fr.md`, or inside `docs/wiki/i18n/<lang>/`).
 2. Translate the narrative text while keeping code snippets, CLI commands, and LaTeX math formulas (`$QT_c$`, `QTVI`) intact.
 3. Link the translation in `_Sidebar.md` under a **Languages / Idiomas** section.
 

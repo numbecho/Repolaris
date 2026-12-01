@@ -15,6 +15,7 @@ src/repolaris/
 ├── config.py                 # FilterConfig, DetectionConfig, and top-level ECGConfig dataclasses
 ├── i18n.py                   # Multi-language localization dictionary (en, es, fr, de, pt)
 ├── cli.py                    # Command-line interface dispatcher (demo, analyze, export, --stream, --pdf)
+├── plugins.py                # Thread-safe plugin registry (QRS, T-end, biomarkers, PVC support)
 ├── app.py                    # Desktop GUI workstation with conditional channel-sensing logic
 │
 ├── api/                      # In-Process MVC Service Controllers
@@ -24,7 +25,7 @@ src/repolaris/
 │   └── export.py             # ExportAPI: de-identified .pecg export and 2-page clinical PDF generation
 │
 ├── preprocessing/            # Signal Conditioning
-│   ├── filter.py             # Butterworth bandpass (0.05-45 Hz) and IIR Q=30 notch filters
+│   ├── filter.py             # Butterworth bandpass (0.05-45 Hz) and IIR Q=30 notch filter (default 50 Hz)
 │   └── baseline.py           # Two-stage moving median baseline wander suppression (200ms / 600ms)
 │
 ├── io/                       # Universal Multi-Format Ingestion, Streaming & Reporting
@@ -40,9 +41,9 @@ src/repolaris/
 │   └── scp_reader.py         # SCP-ECG (CEN EN 1064 / ISO 13713)
 │
 ├── detection/                # Electrophysiological Algorithms & Classification
-│   ├── qrs.py                # Derivative-energy R-peak detector (Pan-Tompkins inspired)
-│   ├── q_onset.py            # Backward inflection detector for ventricular depolarization
-│   ├── t_end.py              # 4-mode T-end delineation (hybrid, tangent, zhang_area, threshold)
+│   ├── qrs.py                # R-peak detectors (adaptive_derivative & phasor_slope_adaptive)
+│   ├── q_onset.py            # Backward Q-onset inflection & J-point (QRS offset) locators
+│   ├── t_end.py              # 5-mode T-end delineation (hybrid, tangent, zhang_area, threshold, phasor)
 │   ├── pulse_metrics.py      # RR intervals, heart rate, Bazett, Fridericia, Framingham, Hodges QTc
 │   ├── qtvi.py               # Berger QT Variability Index & 4 Hz step-integration
 │   ├── qtrr.py               # 10 domain-guarded QT-RR dynamic restitution models (Pueyo 2004)
@@ -80,29 +81,32 @@ The processing pipeline operates in distinct, composable stages across both in-m
          |
          v
 +-----------------------+
-| Preprocessing Stage   |  --> Narrow IIR Notch Filter (50/60 Hz, Q=30)
+| Preprocessing Stage   |  --> Non-finite (NaN/Inf) Sanitization & Flatline Check
+|                       |  --> Narrow IIR Notch Filter (50 or 60 Hz, default 50 Hz, Q=30)
 |                       |  --> Zero-Phase Butterworth Bandpass (0.05 - 45 Hz, AHA/ACC/HRS)
 |                       |  --> Cascaded Median Baseline Wander Removal (200ms / 600ms)
+|                       |  --> Per-2s High-Frequency Noise Ratio Extraction (hf_ratios)
 +-----------------------+
          |
          v
 +-----------------------+
-| Two-Stage SQI Gate    |  --> Stage 1 Absolute Gates (pSQI, basSQI on raw signal, kSQI, sSQI,
-|                       |      raw SNR_dB, non-flatline ratio; EXCELLENT / ACCEPTABLE / POOR)
-|                       |  --> Stage 2 Six-Index Pairwise Lead Voting (VI_k in [-6, +6])
+| Two-Stage SQI Gate    |  --> Stage 1 Absolute Gates: raw (basSQI, SNR_dB [bypassed fs<=82Hz],
+|                       |      non_flat_ratio) + conditioned (pSQI, kSQI, sSQI); EXCELLENT/ACCEPTABLE/POOR
+|                       |  --> Stage 2 Six-Index Pairwise Lead Voting (VI_k in [-6, +6]; snr_db fallback)
 +-----------------------+
          |
          v
 +-----------------------+
-| Waveform Delineation  |  --> Detect R-Peaks (derivative + moving-average energy)
-|                       |  --> Backward search for Q-Onset inflection
-|                       |  --> 4-Mode T-End (hybrid, ICH E14 tangent, Zhang 2006 SWA, threshold)
+| Waveform Delineation  |  --> R-Peaks (adaptive_derivative / phasor_slope_adaptive;
+|                       |      >=6-lead top-5 SQI consensus, T-amp fallback, pacemaker spikes)
+|                       |  --> Q-Onset inflection & J-Point (QRS offset)
+|                       |  --> 5-Mode T-End (hybrid, tangent, zhang_area, threshold, phasor)
 +-----------------------+
          |
          v
 +-----------------------+
-| Metric Calculation    |  --> RR intervals & Heart Rate (BPM)
-| & Dynamic Modeling    |  --> QTc Correction (Bazett, Fridericia, Framingham, Hodges, QTc,ind)
+| Metric Calculation    |  --> RR intervals, Heart Rate (BPM) & QTc (Bazett, Fridericia, Framingham, Hodges, QTc,ind)
+| & Dynamic Modeling    |  --> FDA CiPA Sub-Intervals (J-Tpeakc, Tpe, Tpe/QT) & Poincare STV_QT / LTV_QT
 |                       |  --> Berger QTVI & 4 Hz step-integration resampling
 |                       |  --> 10 Pueyo (2004) QT-RR restitution models with domain guards
 |                       |  --> Multi-beat QT-RR memory hysteresis (EW/LW profiles, lambda*, t90)
@@ -110,18 +114,20 @@ The processing pipeline operates in distinct, composable stages across both in-m
          |
          v
 +-----------------------+
-| Beat Classification   |  --> ANSI/AAMI EC57 Beat Labeling (N, V, S, F, Q) & Hamilton OSEA
-| & Holter Triage       |  --> Sequence detection (Bigeminy, Trigeminy, Couplets, VT runs)
-|                       |  --> AF/Flutter Shannon entropy & MAD irregularity burden engine
+| Beat Classification   |  --> Hamilton (2002) OSEA Stage 1 + Optional Mutually Exclusive Stage 2
+| & Holter Triage       |      PVC-Support Plugin & 2s Local SQI Veto (pvc_support="none"|plugin)
+|                       |  --> Sequence detection (Bigeminy, Trigeminy, Couplets, VT runs)
+|                       |  --> AF/Flutter Shannon entropy & MAD irregularity, ST-segment, P-wave & EDR
 |                       |  --> 1-Hour Holter trend histograms (HR extrema, PVCs, PACs, Pauses, AF)
 +-----------------------+
          |
          v
 +-----------------------+
-| Autonomic & Spatial   |  --> Microvolt T-Wave Alternans (Spectral FFT & MMA)
-| Advanced Analysis     |  --> Heart Rate Turbulence (TO & TS post-solitary PVCs)
-|                       |  --> Comprehensive HRV (Time, Frequency, Non-Linear Poincaré/DFA)
-|                       |  --> Spatial QT Dispersion (Gated: requires >= 3 valid leads)
+| Autonomic & Spatial   |  --> Microvolt T-Wave Alternans (Spectral FFT & MMA), PRSA (DC/AC)
+| Advanced Analysis     |  --> Heart Rate Turbulence (TO & TS), 3D T-Wave SVD/TCRT & Circadian Split
+|                       |  --> Comprehensive HRV (Time, Frequency, Non-Linear Poincare/DFA)
+|                       |  --> Spatial QT Dispersion (>=8 valid for 12-lead; >=3 for 3-7ch Holter)
+|                       |  --> Fault-Isolated Custom Biomarker Plugins (execute_biomarkers)
 +-----------------------+
          |
          v

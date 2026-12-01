@@ -69,7 +69,7 @@ uv run repolaris                    # launch desktop workstation
 uv run pytest -q && uv run ruff check src tests
 ```
 
-* **Technical Guides:** [Architecture Overview](wiki/Architecture-Overview.md) · [Algorithms & EC57](wiki/Electrophysiology-and-Algorithms.md) · [Developer Guide](wiki/Developer-Guide.md) · [Packaging & CI/CD](wiki/Packaging-and-CI-CD-Guide.md)
+* **Technical & Developer Guides:** [Developer Docs Hub](docs/dev/README.md) · [Architecture Overview](docs/dev/Architecture-Overview.md) · [Algorithms & EC57](wiki/Electrophysiology-and-Algorithms.md) · [Developer Guide](docs/dev/Developer-Guide.md) · [Packaging & CI/CD](docs/dev/Packaging-and-CI-CD-Guide.md)
 
 ## License and Academic Citation
 

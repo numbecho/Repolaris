@@ -7,11 +7,14 @@ from collections import deque
 import numpy as np
 from scipy.signal import find_peaks
 
+DEFAULT_T_WAVE_SLOPE_RATIO: float = 0.60
+
 
 def _refine_r_peaks_polarity_locked(
     signal: np.ndarray,
     candidates: list[int] | np.ndarray,
     fs: float,
+    min_sep_ms: float = 200.0,
 ) -> np.ndarray:
     """Snaps detected QRS candidates to the true R/S apex with consistent polarity."""
     n_samples = len(signal)
@@ -40,7 +43,7 @@ def _refine_r_peaks_polarity_locked(
     prefer_pos = med_pos >= 0.85 * med_neg
 
     refined: list[int] = []
-    min_sep = max(1, int(round(0.180 * fs)))
+    min_sep = max(1, int(round((min_sep_ms / 1000.0) * fs)))
     for c in candidates:
         c_int = int(c)
         lo = max(0, c_int - half_win)
@@ -71,7 +74,7 @@ def _apply_adaptive_threshold_and_t_guard(
     abs_diff: np.ndarray,
     fs: float,
     refractory_ms: float = 200.0,
-    t_wave_slope_ratio: float = 0.50,
+    t_wave_slope_ratio: float = DEFAULT_T_WAVE_SLOPE_RATIO,
     candidate_min_height: float = 0.0,
     max_half_width_samples: int | None = None,
     diagnostics_out: dict[str, int] | None = None,
@@ -184,8 +187,64 @@ def _apply_adaptive_threshold_and_t_guard(
     r_amp_buf: deque[float] = deque(maxlen=8)
     refractory_rejected = 0
     t_wave_rejected = 0
+    soft_skip_streak = 0
+    split_guard_samples = max(hard_ref_samples, int(round(0.240 * fs)))
     init_silence_samples = int(round(4.0 * fs))
     last_decay_sample = 0
+
+    def _classify_soft_rejection(
+        cand_idx: int,
+        cand_slope_val: float,
+        cand_amp_val: float,
+        soft_end: int,
+        ref_slope_val: float,
+        ref_amp_val: float,
+    ) -> str | None:
+        if not accepted or ref_slope_val <= 0.0:
+            return None
+        delta = cand_idx - accepted[-1]
+        if delta <= split_guard_samples:
+            split_slope_low = cand_slope_val < 0.70 * ref_slope_val
+            split_amp_low = signal is not None and ref_amp_val > 0.0 and cand_amp_val < 0.65 * ref_amp_val
+            if split_slope_low or split_amp_low:
+                return "split"
+            return None
+        if delta <= soft_end:
+            slope_too_low = cand_slope_val < t_wave_slope_ratio * ref_slope_val
+            high_amp = signal is not None and ref_amp_val > 0.0 and cand_amp_val >= 0.85 * ref_amp_val
+            amp_too_low = signal is not None and ref_amp_val > 0.0 and cand_amp_val < 0.60 * ref_amp_val
+            if (slope_too_low and not high_amp) or amp_too_low:
+                return "t_wave"
+        return None
+
+    def _should_update_ref_buffers(
+        rr_samples: float,
+        cand_slope_val: float,
+        cand_amp_val: float,
+        soft_end: int,
+        ref_rr_val: float,
+        ref_slope_val: float,
+        ref_amp_val: float,
+    ) -> bool:
+        nonlocal soft_skip_streak
+        is_isolated_soft = (
+            ref_slope_val > 0.0
+            and rr_samples <= soft_end
+            and rr_samples < 0.70 * ref_rr_val
+        )
+        if not is_isolated_soft:
+            soft_skip_streak = 0
+            return True
+        weak_slope = cand_slope_val < 0.75 * ref_slope_val
+        weak_amp = signal is not None and ref_amp_val > 0.0 and cand_amp_val < 0.75 * ref_amp_val
+        if weak_slope or weak_amp:
+            soft_skip_streak += 1
+            if soft_skip_streak >= 3:
+                soft_skip_streak = 0
+                return True
+            return False
+        soft_skip_streak = 0
+        return True
 
     for idx_i, cp_raw in enumerate(candidates):
         cp = int(cp_raw)
@@ -220,24 +279,27 @@ def _apply_adaptive_threshold_and_t_guard(
         ref_r_amp = float(np.median(r_amp_buf)) if r_amp_buf else 0.0
 
         if val >= eff_thr1 and _passes_amp_floor(cp):
-            if accepted and (cp - accepted[-1]) <= soft_zone_end and ref_r_slope > 0.0:
-                slope_too_low = cand_slope < t_wave_slope_ratio * ref_r_slope
-                amp_too_low = signal is not None and ref_r_amp > 0.0 and cand_amp < 0.55 * ref_r_amp
-                if slope_too_low or amp_too_low:
-                    t_wave_rejected += 1
-                    noise_peaks_buf.append(val)
-                    continue
+            rej = _classify_soft_rejection(cp, cand_slope, cand_amp, soft_zone_end, ref_r_slope, ref_r_amp)
+            if rej == "split":
+                refractory_rejected += 1
+                continue
+            if rej == "t_wave":
+                t_wave_rejected += 1
+                noise_peaks_buf.append(val)
+                continue
 
+            rr_curr = float(cp - accepted[-1]) if accepted else ref_rr
             if accepted:
-                rr_history.append(float(cp - accepted[-1]))
+                rr_history.append(rr_curr)
                 if len(rr_history) > 8:
                     rr_history.pop(0)
                 mean_rr = float(np.mean(rr_history))
             accepted.append(cp)
-            qrs_peaks_buf.append(val)
-            r_slope_buf.append(cand_slope)
-            if signal is not None and cand_amp > 0.0:
-                r_amp_buf.append(cand_amp)
+            if _should_update_ref_buffers(rr_curr, cand_slope, cand_amp, soft_zone_end, ref_rr, ref_r_slope, ref_r_amp):
+                qrs_peaks_buf.append(val)
+                r_slope_buf.append(cand_slope)
+                if signal is not None and cand_amp > 0.0:
+                    r_amp_buf.append(cand_amp)
             last_decay_sample = cp
         else:
             noise_peaks_buf.append(val)
@@ -253,9 +315,11 @@ def _apply_adaptive_threshold_and_t_guard(
                     else max(0, cp - max_sb_samples)
                 )
 
-                # Standard thr2 search-back (Tier 3 severe-artifact candidates excluded)
+                # Standard thr2 search-back (in-loop soft guard prevents T-wave/split shadowing)
                 sb_best_cp = -1
                 sb_best_val = -1.0
+                sb_best_slope = 0.0
+                sb_best_amp = 0.0
                 for j in range(idx_i - 1, -1, -1):
                     cand_j = int(candidates[j])
                     if cand_j <= min_sb_sample:
@@ -264,39 +328,40 @@ def _apply_adaptive_threshold_and_t_guard(
                         continue
                     v_j = float(envelope[cand_j])
                     if v_j >= thr2 and v_j > sb_best_val and _passes_amp_floor(cand_j):
+                        sl_j = float(np.max(abs_diff[max(0, cand_j - rad40) : min(n_samples, cand_j + rad40 + 1)]))
+                        amp_j = _beat_p2p(cand_j)
+                        rej_j = _classify_soft_rejection(cand_j, sl_j, amp_j, soft_zone_end, ref_r_slope, ref_r_amp)
+                        if rej_j == "split":
+                            refractory_rejected += 1
+                            continue
+                        if rej_j == "t_wave":
+                            t_wave_rejected += 1
+                            continue
                         sb_best_val = v_j
                         sb_best_cp = cand_j
+                        sb_best_slope = sl_j
+                        sb_best_amp = amp_j
 
                 sb_accepted = False
                 if sb_best_cp >= 0:
-                    sb_slope = float(
-                        np.max(abs_diff[max(0, sb_best_cp - rad40) : min(n_samples, sb_best_cp + rad40 + 1)])
-                    )
-                    sb_amp = _beat_p2p(sb_best_cp)
-                    t_guard_blocked = bool(
-                        accepted
-                        and (sb_best_cp - accepted[-1]) <= soft_zone_end
-                        and ref_r_slope > 0.0
-                        and (
-                            sb_slope < t_wave_slope_ratio * ref_r_slope
-                            or (signal is not None and ref_r_amp > 0.0 and sb_amp < 0.55 * ref_r_amp)
-                        )
-                    )
-                    if not t_guard_blocked:
-                        if accepted:
-                            rr_history.append(float(sb_best_cp - accepted[-1]))
-                            if len(rr_history) > 8:
-                                rr_history.pop(0)
-                            mean_rr = float(np.mean(rr_history))
-                        accepted.append(sb_best_cp)
+                    rr_sb = float(sb_best_cp - accepted[-1]) if accepted else ref_rr
+                    if accepted:
+                        rr_history.append(rr_sb)
+                        if len(rr_history) > 8:
+                            rr_history.pop(0)
+                        mean_rr = float(np.mean(rr_history))
+                    accepted.append(sb_best_cp)
+                    if _should_update_ref_buffers(
+                        rr_sb, sb_best_slope, sb_best_amp, soft_zone_end, ref_rr, ref_r_slope, ref_r_amp
+                    ):
                         qrs_peaks_buf.append(sb_best_val)
-                        r_slope_buf.append(sb_slope)
-                        if signal is not None and sb_amp > 0.0:
-                            r_amp_buf.append(sb_amp)
-                        last_decay_sample = sb_best_cp
-                        sb_accepted = True
+                        r_slope_buf.append(sb_best_slope)
+                        if signal is not None and sb_best_amp > 0.0:
+                            r_amp_buf.append(sb_best_amp)
+                    last_decay_sample = sb_best_cp
+                    sb_accepted = True
 
-                # 1.4s silence fallback (Tier 3 severe-artifact candidates excluded; never resets noise_peaks_buf on Tier 3)
+                # 1.4s silence fallback (in-loop soft guard prevents T-wave/split shadowing)
                 if not sb_accepted and (
                     (accepted and (cp - accepted[-1]) > silence_limit) or in_lead_in_silence
                 ):
@@ -304,6 +369,8 @@ def _apply_adaptive_threshold_and_t_guard(
                     fb_thr = max(0.2 * thr2, fb_noise_guard, 1e-6)
                     fb_best_cp = -1
                     fb_best_val = -1.0
+                    fb_best_slope = 0.0
+                    fb_best_amp = 0.0
                     for j in range(idx_i, -1, -1):
                         cand_j = int(candidates[j])
                         if cand_j <= min_sb_sample:
@@ -312,37 +379,38 @@ def _apply_adaptive_threshold_and_t_guard(
                             continue
                         v_j = float(envelope[cand_j])
                         if v_j >= fb_thr and v_j > fb_best_val and _passes_amp_floor(cand_j):
+                            sl_j = float(np.max(abs_diff[max(0, cand_j - rad40) : min(n_samples, cand_j + rad40 + 1)]))
+                            amp_j = _beat_p2p(cand_j)
+                            rej_j = _classify_soft_rejection(
+                                cand_j, sl_j, amp_j, soft_zone_end, ref_r_slope, ref_r_amp
+                            )
+                            if rej_j == "split":
+                                refractory_rejected += 1
+                                continue
+                            if rej_j == "t_wave":
+                                t_wave_rejected += 1
+                                continue
                             fb_best_val = v_j
                             fb_best_cp = cand_j
+                            fb_best_slope = sl_j
+                            fb_best_amp = amp_j
 
                     if fb_best_cp >= 0:
-                        fb_slope = float(
-                            np.max(abs_diff[max(0, fb_best_cp - rad40) : min(n_samples, fb_best_cp + rad40 + 1)])
-                        )
-                        fb_amp = _beat_p2p(fb_best_cp)
-                        fb_t_blocked = bool(
-                            accepted
-                            and (fb_best_cp - accepted[-1]) <= soft_zone_end
-                            and ref_r_slope > 0.0
-                            and (
-                                fb_slope < t_wave_slope_ratio * ref_r_slope
-                                or (signal is not None and ref_r_amp > 0.0 and fb_amp < 0.55 * ref_r_amp)
-                            )
-                        )
-                        if not fb_t_blocked:
-                            if accepted:
-                                rr_history.append(float(fb_best_cp - accepted[-1]))
-                                if len(rr_history) > 8:
-                                    rr_history.pop(0)
-                                mean_rr = float(np.mean(rr_history))
-                            accepted.append(fb_best_cp)
-                            qrs_peaks_buf = deque([fb_best_val], maxlen=8)
-                            noise_peaks_buf = deque([npki_seed], maxlen=8)
-                            r_slope_buf.append(fb_slope)
-                            if signal is not None and fb_amp > 0.0:
-                                r_amp_buf.append(fb_amp)
-                            last_decay_sample = fb_best_cp
-                            sb_accepted = True
+                        rr_fb = float(fb_best_cp - accepted[-1]) if accepted else ref_rr
+                        if accepted:
+                            rr_history.append(rr_fb)
+                            if len(rr_history) > 8:
+                                rr_history.pop(0)
+                            mean_rr = float(np.mean(rr_history))
+                        accepted.append(fb_best_cp)
+                        qrs_peaks_buf = deque([fb_best_val], maxlen=8)
+                        noise_peaks_buf = deque([npki_seed], maxlen=8)
+                        r_slope_buf.append(fb_best_slope)
+                        if signal is not None and fb_best_amp > 0.0:
+                            r_amp_buf.append(fb_best_amp)
+                        soft_skip_streak = 0
+                        last_decay_sample = fb_best_cp
+                        sb_accepted = True
 
                     # Rate-limited halving during prolonged silence with no valid candidate
                     if not sb_accepted and (cp - last_decay_sample) >= silence_limit:
@@ -364,7 +432,7 @@ def detect_r_peaks_phasor_adaptive(
     filtered_signal: np.ndarray,
     fs: float,
     refractory_ms: float = 200.0,
-    t_wave_slope_ratio: float = 0.50,
+    t_wave_slope_ratio: float = DEFAULT_T_WAVE_SLOPE_RATIO,
     diagnostics_out: dict[str, int] | None = None,
     hf_ratios: np.ndarray | None = None,
 ) -> np.ndarray:
@@ -430,7 +498,7 @@ def detect_r_peaks_phasor_adaptive(
         signal=sig,
         hf_ratios=hf_ratios,
     )
-    return _refine_r_peaks_polarity_locked(sig, candidates, fs)
+    return _refine_r_peaks_polarity_locked(sig, candidates, fs, min_sep_ms=refractory_ms)
 
 
 def detect_r_peaks(
@@ -439,7 +507,7 @@ def detect_r_peaks(
     refractory_ms: float = 200.0,
     *,
     backend: str = "adaptive_derivative",
-    t_wave_slope_ratio: float = 0.50,
+    t_wave_slope_ratio: float = DEFAULT_T_WAVE_SLOPE_RATIO,
     diagnostics_out: dict[str, int] | None = None,
     hf_ratios: np.ndarray | None = None,
 ) -> np.ndarray:
@@ -476,4 +544,4 @@ def detect_r_peaks(
         signal=sig,
         hf_ratios=hf_ratios,
     )
-    return _refine_r_peaks_polarity_locked(sig, candidates, fs)
+    return _refine_r_peaks_polarity_locked(sig, candidates, fs, min_sep_ms=refractory_ms)

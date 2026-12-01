@@ -35,7 +35,7 @@ from repolaris.io.hl7_reader import is_hl7_xml, read_hl7_aecg
 from repolaris.io.ishne_reader import read_ishne
 from repolaris.io.pecg_format import load_pecg
 from repolaris.io.scp_reader import is_scp_file, read_scp_ecg
-from repolaris.io.wfdb_reader import iter_wfdb_chunks_format16, read_wfdb
+from repolaris.io.wfdb_reader import deduplicate_lead_names, iter_wfdb_chunks_format16, read_wfdb
 
 
 _EXT_FORMAT_MAP: dict[str, str] = {
@@ -176,13 +176,24 @@ def _parse_headered_clinical_csv(path: Path) -> tuple[dict[str, np.ndarray], flo
         except ValueError:
             continue
 
-    signals_out: dict[str, np.ndarray] = {}
     name_offset = max(0, len(col_names) - n_Data_cols)
-    for k in range(n_Data_cols):
-        c_name = col_names[name_offset + k] if (name_offset + k) < len(col_names) else f"Lead_{k + 1}"
-        signals_out[c_name] = np.asarray(cols[k], dtype=np.float32)
+    raw_names = [
+        col_names[name_offset + k] if (name_offset + k) < len(col_names) else f"Lead_{k + 1}"
+        for k in range(n_Data_cols)
+    ]
+    signals_out = {
+        name: np.asarray(cols[k], dtype=np.float32)
+        for k, name in enumerate(deduplicate_lead_names(raw_names))
+    }
 
     return signals_out, est_fs
+
+
+
+def _build_signals_dict(lead_names: list[str], signals_matrix: np.ndarray) -> dict[str, np.ndarray]:
+    """Builds a lead-name -> 1D-array dictionary without overwriting duplicate lead labels."""
+    deduped = deduplicate_lead_names(lead_names)
+    return {name: signals_matrix[i] for i, name in enumerate(deduped)}
 
 
 def _select_lead(signals: dict[str, np.ndarray], lead_name_or_index: str | int) -> np.ndarray:
@@ -234,13 +245,12 @@ def load_ecg_dataset(
             channels = meta.get("recording", {}).get("channels", [])
             if progress_callback:
                 progress_callback(0.85, "Calibrating multi-channel signals...")
-            if channels:
-                signals = {
-                    ch.get("name", f"Lead {i + 1}"): signals_matrix[i]
-                    for i, ch in enumerate(channels)
-                }
-            else:
-                signals = {f"Lead {i + 1}": signals_matrix[i] for i in range(signals_matrix.shape[0])}
+            raw_names = (
+                [ch.get("name", f"Lead {i + 1}") for i, ch in enumerate(channels)]
+                if channels
+                else [f"Lead {i + 1}" for i in range(signals_matrix.shape[0])]
+            )
+            signals = _build_signals_dict(raw_names, signals_matrix)
             rec_data = meta.get("recording", {})
             fs = float(rec_data.get("sampling_rate", rec_data.get("sampling_rate_hz", 250.0)))
             meta["format"] = "PECG (Portable Clinical ECG)"
@@ -254,7 +264,7 @@ def load_ecg_dataset(
             rec = read_ishne(path)
             if progress_callback:
                 progress_callback(0.80, "Calibrating Holter leads...")
-            signals = {name: rec.signals[i] for i, name in enumerate(rec.lead_names)}
+            signals = _build_signals_dict(rec.lead_names, rec.signals)
             full_name = f"{rec.first_name} {rec.last_name}".strip() or "ANONYMOUS"
             meta = {
                 "format": "ISHNE 1.0 Holter (.ecg)",
@@ -283,7 +293,7 @@ def load_ecg_dataset(
             if progress_callback:
                 progress_callback(0.35, "Decoding DICOM Waveform SOP object...")
             dcm_rec = read_dicom_waveform(path)
-            signals = {name: dcm_rec.signals[i] for i, name in enumerate(dcm_rec.lead_names)}
+            signals = _build_signals_dict(dcm_rec.lead_names, dcm_rec.signals)
             meta = {
                 "format": "DICOM Waveform (ISO 12052)",
                 "patient_id": dcm_rec.patient_id,
@@ -301,7 +311,7 @@ def load_ecg_dataset(
             if progress_callback:
                 progress_callback(0.35, "Parsing HL7 aECG XML series...")
             hl7_rec = read_hl7_aecg(path)
-            signals = {name: hl7_rec.signals[i] for i, name in enumerate(hl7_rec.lead_names)}
+            signals = _build_signals_dict(hl7_rec.lead_names, hl7_rec.signals)
             meta = {
                 "format": "HL7 Annotated ECG XML (ANSI/HL7 aECG)",
                 "patient_id": hl7_rec.patient_id,
@@ -318,7 +328,7 @@ def load_ecg_dataset(
             if progress_callback:
                 progress_callback(0.35, "Decompressing SCP-ECG binary rhythm data...")
             scp_rec = read_scp_ecg(path)
-            signals = {name: scp_rec.signals[i] for i, name in enumerate(scp_rec.lead_names)}
+            signals = _build_signals_dict(scp_rec.lead_names, scp_rec.signals)
             meta = {
                 "format": "SCP-ECG (CEN EN 1064 / ISO 13713)",
                 "patient_id": scp_rec.patient_id,
@@ -348,7 +358,7 @@ def load_ecg_dataset(
             if progress_callback:
                 progress_callback(0.35, "Reading European Data Format telemetry...")
             edf_rec = read_edf(path)
-            signals = {name: edf_rec.signals[i] for i, name in enumerate(edf_rec.lead_names)}
+            signals = _build_signals_dict(edf_rec.lead_names, edf_rec.signals)
             meta = {
                 "format": "European Data Format (EDF / EDF+)",
                 "patient_id": edf_rec.patient_id,
@@ -366,7 +376,7 @@ def load_ecg_dataset(
             if progress_callback:
                 progress_callback(0.35, "Decoding PhysioNet WFDB record...")
             wfdb_rec = read_wfdb(path)
-            signals = {name: wfdb_rec.signals[i] for i, name in enumerate(wfdb_rec.lead_names)}
+            signals = _build_signals_dict(wfdb_rec.lead_names, wfdb_rec.signals)
             if progress_callback:
                 progress_callback(1.0, f"Successfully loaded {len(signals)} WFDB leads.")
             return (
@@ -375,6 +385,7 @@ def load_ecg_dataset(
                 {
                     "format": "PhysioNet WFDB (.hea / .dat)",
                     "record_name": wfdb_rec.record_name,
+                    "lead_names": list(signals.keys()),
                     "patient_id": wfdb_rec.record_name,
                     "duration_sec": (
                         wfdb_rec.num_samples / wfdb_rec.sampling_rate
@@ -466,11 +477,11 @@ class SignalBuffer:
 
     def close(self) -> None:
         """Releases any open memory-mapped files and removes temporary backing directories."""
+        for arr in self.signals.values():
+            if isinstance(arr, np.memmap) and getattr(arr, "_mmap", None) is not None:
+                with contextlib.suppress(Exception):
+                    arr._mmap.close()
         if self._temp_mmap_dir and os.path.isdir(self._temp_mmap_dir):
-            for arr in self.signals.values():
-                if isinstance(arr, np.memmap) and getattr(arr, "_mmap", None) is not None:
-                    with contextlib.suppress(Exception):
-                        arr._mmap.close()
             shutil.rmtree(self._temp_mmap_dir, ignore_errors=True)
             self._temp_mmap_dir = None
 
@@ -497,10 +508,11 @@ def open_ecg_buffer(
         with contextlib.suppress(Exception):
             meta, sig_mat = load_pecg(path, mmap=True, progress_callback=progress_callback)
             channels = meta.get("recording", {}).get("channels", [])
-            sigs = {
-                (channels[i].get("name", f"Lead {i + 1}") if i < len(channels) else f"Lead {i + 1}"): sig_mat[i]
+            raw_names = [
+                channels[i].get("name", f"Lead {i + 1}") if i < len(channels) else f"Lead {i + 1}"
                 for i in range(sig_mat.shape[0])
-            }
+            ]
+            sigs = _build_signals_dict(raw_names, sig_mat)
             fs = float(meta.get("recording", {}).get("sampling_rate", 500.0))
             meta["mmap_backed"] = isinstance(sig_mat, np.memmap)
             return SignalBuffer(sigs, fs, meta)
@@ -511,12 +523,20 @@ def open_ecg_buffer(
     if first_len >= mmap_threshold_samples:
         tmp_dir = tempfile.mkdtemp(prefix="repolaris_mmap_")
         mmap_signals: dict[str, np.ndarray] = {}
-        for idx, (lname, arr) in enumerate(signals.items()):
-            mmap_path = os.path.join(tmp_dir, f"lead_{idx}.dat")
-            mm = np.memmap(mmap_path, dtype=np.float32, mode="w+", shape=arr.shape)
-            mm[:] = arr[:]
-            mm.flush()
-            mmap_signals[lname] = mm
+        try:
+            for idx, (lname, arr) in enumerate(signals.items()):
+                mmap_path = os.path.join(tmp_dir, f"lead_{idx}.dat")
+                mm = np.memmap(mmap_path, dtype=np.float32, mode="w+", shape=arr.shape)
+                mm[:] = arr[:]
+                mm.flush()
+                mmap_signals[lname] = mm
+        except Exception:
+            for mm in mmap_signals.values():
+                if isinstance(mm, np.memmap) and getattr(mm, "_mmap", None) is not None:
+                    with contextlib.suppress(Exception):
+                        mm._mmap.close()
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
         meta["mmap_backed"] = True
         return SignalBuffer(mmap_signals, fs, meta, temp_mmap_dir=tmp_dir)
 

@@ -169,7 +169,7 @@ def test_events_fridericia_and_timeline_cap_proxy_and_dict_parity() -> None:
     arr["r_peak_sample"] = np.arange(1, n + 1, dtype=np.int64) * 125
     arr["rr_sec"] = 0.5
     arr["qt_sec"] = 0.36
-    arr["beat_class_code"] = 1
+    arr["beat_class_code"] = 0
     proxy = BeatArrayProxy(arr, fs=fs)
 
     dict_beats = [
@@ -208,7 +208,7 @@ def test_events_fridericia_and_timeline_cap_proxy_and_dict_parity() -> None:
     arr_mix["r_peak_sample"] = np.array([250, 500, 750, 1000], dtype=np.int64)
     arr_mix["rr_sec"] = np.array([1.5, 0.45, 0.8, 0.8], dtype=np.float64)  # MIN_HR at t=1s, MAX_HR at t=2s
     arr_mix["qt_sec"] = np.array([0.40, 0.30, 0.44, 0.44], dtype=np.float64)  # BORDERLINE_QTC on beats 2,3
-    arr_mix["beat_class_code"] = 1
+    arr_mix["beat_class_code"] = 0
     proxy_mix = BeatArrayProxy(arr_mix, fs=fs)
     dict_mix = [
         {
@@ -239,3 +239,225 @@ def test_multilead_consensus_pipeline_runs_with_6_leads() -> None:
     res = analyze_ecg(clean, fs=fs, multi_lead_signals=leads, auto_select_lead=True)
     assert len(res["r_peaks"]) >= len(r_peaks) - 1
     assert res["dispersion"] is not None
+
+
+def test_wfdb_duplicate_lead_names_collision_free_and_streaming(tmp_path) -> None:
+    from repolaris.io.ecg_loader import load_ecg_dataset, open_ecg_buffer, stream_ecg_chunks
+    from repolaris.io.wfdb_reader import deduplicate_lead_names, read_wfdb
+
+    assert deduplicate_lead_names(["ECG"]) == ["ECG"]
+    assert deduplicate_lead_names(["ECG", "ECG"]) == ["ECG_1", "ECG_2"]
+    assert deduplicate_lead_names(["ECG", "ECG_1", "ECG"]) == ["ECG_2", "ECG_1", "ECG_3"]
+
+    fs = 128
+    n = fs * 6
+    ch0 = np.full(n, 0.5, dtype=np.float64)
+    ch1 = np.full(n, -1.0, dtype=np.float64)
+    interleaved = np.empty(n * 2, dtype="<i2")
+    interleaved[0::2] = np.round(ch0 * 200.0).astype("<i2")
+    interleaved[1::2] = np.round(ch1 * 200.0).astype("<i2")
+    (tmp_path / "dup.dat").write_bytes(interleaved.tobytes())
+    (tmp_path / "dup.hea").write_text(
+        f"dup 2 {fs} {n}\n"
+        "dup.dat 16 200(0)/mV 16 0 0 0 0 ECG\n"
+        "dup.dat 16 200(0)/mV 16 0 0 0 0 ECG\n",
+        encoding="utf-8",
+    )
+
+    rec = read_wfdb(tmp_path / "dup.hea")
+    assert rec.lead_names == ["ECG_1", "ECG_2"]
+
+    sigs, _, meta = load_ecg_dataset(tmp_path / "dup.hea")
+    assert list(sigs.keys()) == ["ECG_1", "ECG_2"]
+    assert meta["lead_names"] == ["ECG_1", "ECG_2"]
+
+    with open_ecg_buffer(tmp_path / "dup.hea") as buf:
+        assert buf.num_leads == 2
+        assert buf.lead_names == ["ECG_1", "ECG_2"]
+
+    chunks = list(stream_ecg_chunks(tmp_path / "dup.hea", lead_name_or_index="ECG_2", chunk_duration_sec=10.0))
+    assert len(chunks) == 1
+    assert float(np.median(chunks[0]["signal"])) == pytest.approx(-1.0, abs=0.05)
+
+
+def test_qrs_h2_split_twave_pvc_and_tachycardia_guards() -> None:
+    from repolaris.detection.qrs import detect_r_peaks
+
+    fs = 250.0
+    n = int(fs * 12.0)
+    t = np.arange(n, dtype=np.float64) / fs
+
+    # 1. Normal 75 BPM sinus + split-QRS notch at +215 ms + tall T-wave at +300 ms
+    sig = np.zeros(n, dtype=np.float64)
+    true_peaks = np.arange(int(0.8 * fs), n - int(0.8 * fs), int(0.8 * fs))
+    for rp in true_peaks:
+        t0 = rp / fs
+        sig += 1.5 * np.exp(-0.5 * ((t - t0) / 0.010) ** 2)
+        sig += 0.55 * np.exp(-0.5 * ((t - (t0 + 0.215)) / 0.014) ** 2)  # split-QRS deflection
+        sig += 0.72 * np.exp(-0.5 * ((t - (t0 + 0.300)) / 0.032) ** 2)  # tall T-wave (~48% amp)
+    det = detect_r_peaks(sig, fs=fs)
+    assert abs(len(det) - len(true_peaks)) <= 1
+
+    # 2. Tall wide premature PVC at +360 ms (high amp >= 85% R, lower slope) must still be detected
+    sig_pvc = np.zeros(n, dtype=np.float64)
+    pvc_times = [0.8, 1.6, 2.4, 3.2, 4.0, 4.36, 5.6, 6.4, 7.2, 8.0, 8.8]
+    for i, t0 in enumerate(pvc_times):
+        if i == 5:  # wide tall PVC
+            sig_pvc += 1.6 * np.exp(-0.5 * ((t - t0) / 0.024) ** 2)
+        else:
+            sig_pvc += 1.5 * np.exp(-0.5 * ((t - t0) / 0.010) ** 2)
+    det_pvc = detect_r_peaks(sig_pvc, fs=fs)
+    assert any(abs(p - int(4.36 * fs)) <= int(0.05 * fs) for p in det_pvc)
+
+    # 3. Sustained 200 BPM tachycardia (RR = 300 ms < 360 ms) with 35% amplitude drop must not freeze
+    sig_tachy = np.zeros(int(fs * 10.0), dtype=np.float64)
+    tt = np.arange(len(sig_tachy), dtype=np.float64) / fs
+    t_beats = [0.6, 1.4, 2.2, 3.0] + [3.0 + 0.30 * k for k in range(1, 20)]
+    for i, t0 in enumerate(t_beats):
+        amp = 1.5 if i < 4 else 0.95
+        sig_tachy += amp * np.exp(-0.5 * ((tt - t0) / 0.011) ** 2)
+    det_tachy = detect_r_peaks(sig_tachy, fs=fs)
+    assert len(det_tachy) >= len(t_beats) - 2
+
+
+def test_beat_array_proxy_canonical_enum_codes_events_and_trends() -> None:
+    """BeatArrayProxy, events.py, and trends.py must share pipeline.py canonical enum codes."""
+    from repolaris.detection.events import detect_clinical_events
+    from repolaris.detection.pipeline import (
+        _BEAT_CLASS_TO_CODE,
+        _RHYTHM_TO_CODE,
+        BEAT_DTYPE,
+        BeatArrayProxy,
+    )
+    from repolaris.detection.pipeline import BeatClass, RhythmPattern
+    from repolaris.detection.trends import generate_hourly_trends
+
+    pvc_code = _BEAT_CLASS_TO_CODE[BeatClass.PVC.value]
+    pac_code = _BEAT_CLASS_TO_CODE[BeatClass.PAC.value]
+    couplet_code = _RHYTHM_TO_CODE[RhythmPattern.COUPLET.value]
+    vt_code = _RHYTHM_TO_CODE[RhythmPattern.VT_RUN.value]
+    assert pvc_code == 1
+    assert pac_code == 2
+    assert couplet_code == 3
+    assert vt_code == 4
+
+    fs = 250.0
+    arr = np.zeros(6, dtype=BEAT_DTYPE)
+    arr["r_peak_sample"] = np.arange(1, 7, dtype=np.int64) * 200
+    arr["rr_sec"] = 0.8
+    arr["qt_sec"] = 0.36
+    arr["beat_class_code"] = np.array([0, pvc_code, pvc_code, pac_code, 0, pvc_code], dtype=np.uint8)
+    arr["rhythm_code"] = np.array([0, couplet_code, couplet_code, 0, 0, vt_code], dtype=np.uint8)
+
+    proxy_evs = BeatArrayProxy(arr, fs=fs, as_classified=False)
+    evs = detect_clinical_events(proxy_evs, fs=fs)
+    pvc_evs = [e for e in evs if e.event_type == "PVC"]
+    assert len(pvc_evs) == 3
+
+    proxy_tr = BeatArrayProxy(arr, fs=fs, as_classified=True)
+    trends = generate_hourly_trends(proxy_tr, events=None, total_duration_sec=10.0)
+    assert trends.total_pvcs == 3
+    assert trends.total_pacs == 1
+    assert trends.hourly_bins[0].couplet_count == 1
+    assert trends.hourly_bins[0].vt_run_count == 1
+
+
+def test_batch_api_extract_row_matches_pipeline_schema(tmp_path) -> None:
+    """_extract_batch_row must read current pipeline summary, HRV, HRT, QTV, TWA, and ectopic keys."""
+    from repolaris.api.batch import _extract_batch_row
+
+    res = {
+        "fs": 250.0,
+        "summary": {
+            "total_beats": 42,
+            "mean_hr_bpm": 72.5,
+            "mean_qt_ms": 390.0,
+            "mean_jt_peak_ms": 210.5,
+            "mean_jt_peak_c_ms": 230.2,
+            "stv_risk_category": "BORDERLINE_TDP_RISK",
+        },
+        "ectopic_summary": {"pvc_count": 3, "pac_count": 2},
+        "stv_qt": {"stv_qt_ms": 4.2, "ltv_qt_ms": 9.1, "risk_category": "HIGH_TDP_RISK"},
+        "hrv": {"sdnn": 55.4, "rmssd": 31.2},
+        "hrt": {"category": "CATEGORY_1_ABNORMAL_TO"},
+        "twa": {"mma": {"max_v_mma_uv": 24.7}},
+    }
+    row = _extract_batch_row(tmp_path / "rec.dat", res, mode="Standard")
+    assert row["total_beats"] == 42
+    assert row["mean_j_tpeak_ms"] == 210.5
+    assert row["mean_j_tpeakc_ms"] == 230.2
+    assert row["tdp_risk_category"] == "HIGH_TDP_RISK"
+    assert row["hrv_sdnn_ms"] == 55.4
+    assert row["hrv_rmssd_ms"] == 31.2
+    assert row["hrt_category"] == "CATEGORY_1_ABNORMAL_TO"
+    assert row["peak_mma_twa_uv"] == 24.7
+    assert row["pvc_count"] == 3
+    assert row["pac_count"] == 2
+
+
+def test_scp_huffman_oom_guard_and_wfdb_byte_offset_streaming(tmp_path, monkeypatch) -> None:
+    """SCP Huffman decoder caps absurd expected_samples; WFDB streaming honors +byte_offset and uV."""
+    import repolaris.io.wfdb_reader as wfdb_reader
+    from repolaris.io.ecg_loader import SignalBuffer
+    from repolaris.io.scp_reader import _decode_cen_default_huffman
+    from repolaris.io.wfdb_reader import iter_wfdb_chunks_format16, read_wfdb
+
+    # 1. SCP Huffman OOM guard: 100M expected_samples on 2-byte payload must not allocate 400 MB
+    out = _decode_cen_default_huffman(b"\x00\x00", expected_samples=100_000_000)
+    assert len(out) <= 16
+
+    # 2. WFDB Format 16 with :0 skew, +16 byte offset, and 200(0)/uV units -> mV
+    hea = tmp_path / "offset_rec.hea"
+    dat = tmp_path / "offset_rec.dat"
+    hea.write_text(
+        "offset_rec 2 100 4\n"
+        "offset_rec.dat 16:0+16 200(0)/uV 16 0 0 0 0 MLII\n"
+        "offset_rec.dat 16:0+16 200(0)/uV 16 0 0 0 0 V1\n",
+        encoding="utf-8",
+    )
+    header_pad = b"\xff" * 16
+    samples = np.array([[20000, -10000], [20000, -10000], [20000, -10000], [20000, -10000]], dtype="<i2")
+    dat.write_bytes(header_pad + samples.tobytes() + b"\xaa")  # +1 trailing partial byte
+
+    rec = read_wfdb(hea)
+    assert rec.num_samples == 4
+    assert np.allclose(rec.signals[0], [0.1, 0.1, 0.1, 0.1], atol=1e-4)
+
+    # Also verify pure-Python parser parity (HAS_WFDB=False)
+    monkeypatch.setattr(wfdb_reader, "HAS_WFDB", False)
+    rec_py = read_wfdb(hea)
+    assert rec_py.num_samples == 4
+    assert np.allclose(rec_py.signals[0], [0.1, 0.1, 0.1, 0.1], atol=1e-4)
+
+    chunks = list(iter_wfdb_chunks_format16(hea, lead_name_or_index="MLII", chunk_duration_sec=1.0, overlap_sec=0.0))
+    assert len(chunks) == 1
+    assert chunks[0]["total_samples"] == 4
+    assert np.allclose(chunks[0]["signal"], [0.1, 0.1, 0.1, 0.1], atol=1e-4)
+
+    # 3. SignalBuffer.close() closes memmaps even when temp_mmap_dir is None
+    mm_path = tmp_path / "pecg_like.dat"
+    mm = np.memmap(mm_path, dtype=np.float32, mode="w+", shape=(10,))
+    mm[:] = 1.0
+    buf = SignalBuffer({"ECG": mm}, fs=250.0, metadata={}, temp_mmap_dir=None)
+    buf.close()
+    assert mm._mmap.closed
+
+
+def test_ec57_searchsorted_and_baseline_2d_channel_isolation() -> None:
+    """ec57.compare_r_peaks O(N log N) matching and 2D baseline removal channel isolation."""
+    from repolaris.benchmarks.ec57 import evaluate_qrs_and_classification_ec57
+    from repolaris.preprocessing.baseline import remove_baseline_wander
+
+    ref = np.array([100, 300, 500, 700], dtype=np.int64)
+    test = np.array([102, 298, 505, 900], dtype=np.int64)
+    res = evaluate_qrs_and_classification_ec57(ref, test, fs=250.0, match_window_ms=150.0, clip_to_ref_span=False)
+    assert res["tp"] == 3
+    assert res["fp"] == 1
+    assert res["fn"] == 1
+
+    rng = np.random.default_rng(7)
+    ch0 = rng.normal(0.0, 0.1, size=500)
+    ch1 = rng.normal(100.0, 0.1, size=500)
+    out_2d = remove_baseline_wander(np.vstack([ch0, ch1]), fs=250.0)
+    out_ch0 = remove_baseline_wander(ch0, fs=250.0)
+    assert np.allclose(out_2d[0], out_ch0, atol=1e-10)

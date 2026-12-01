@@ -91,15 +91,18 @@ def evaluate_qrs_and_classification_ec57(
     else:
         test_cls_valid = ["N"] * len(test_valid)
 
-    # Build candidate pairs (|test - ref| <= tol_samples) sorted by absolute time difference
+    # Build candidate pairs (|test - ref| <= tol_samples) in O(N log N) via np.searchsorted
     candidate_pairs: list[tuple[int, int, int]] = []
-    for r_idx, r_samp in enumerate(ref_valid):
-        if len(test_valid) == 0:
-            break
-        diffs = np.abs(test_valid - r_samp)
-        within = np.where(diffs <= tol_samples)[0]
-        for t_idx in within:
-            candidate_pairs.append((int(diffs[t_idx]), int(r_idx), int(t_idx)))
+    if len(test_valid) > 0:
+        t_order = np.argsort(test_valid, kind="mergesort")
+        test_sorted = test_valid[t_order]
+        for r_idx, r_samp in enumerate(ref_valid):
+            r_val = int(r_samp)
+            lo = int(np.searchsorted(test_sorted, r_val - tol_samples, side="left"))
+            hi = int(np.searchsorted(test_sorted, r_val + tol_samples, side="right"))
+            for k in range(lo, hi):
+                t_idx = int(t_order[k])
+                candidate_pairs.append((abs(int(test_sorted[k]) - r_val), int(r_idx), t_idx))
 
     candidate_pairs.sort(key=lambda item: (item[0], item[1], item[2]))
 

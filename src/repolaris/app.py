@@ -1866,9 +1866,9 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(self.ecg_plot.plot_widget, stretch=1)
 
         # Caliper HUD Strip
-        cal_strip = QFrame()
-        cal_strip.setObjectName("caliperStrip")
-        cal_layout = QHBoxLayout(cal_strip)
+        self.cal_strip = QFrame()
+        self.cal_strip.setObjectName("caliperStrip")
+        cal_layout = QHBoxLayout(self.cal_strip)
         cal_layout.setContentsMargins(14, 6, 14, 6)
         cal_layout.setSpacing(20)
 
@@ -1910,7 +1910,7 @@ class MainWindow(QMainWindow):
         self.help_cue.setStyleSheet("color: #64748b; font-size: 8.5pt; font-style: italic;")
         cal_layout.addWidget(self.help_cue)
 
-        left_layout.addWidget(cal_strip)
+        left_layout.addWidget(self.cal_strip)
         splitter.addWidget(left_container)
 
         # Right Area: Clean Tabbed Clinical Inspector
@@ -1985,6 +1985,7 @@ class MainWindow(QMainWindow):
         ov_layout.addWidget(self.adv_group)
 
         ov_layout.addStretch()
+        self._overview_tab = overview_tab
         self.tabs.addTab(overview_tab, tr("tab_overview"))
 
         # -----------------------------------------------------------------
@@ -2000,6 +2001,7 @@ class MainWindow(QMainWindow):
         self.events_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.events_table.cellClicked.connect(self._on_event_selected)
         ev_layout.addWidget(self.events_table)
+        self._events_tab = events_tab
         self.tabs.addTab(events_tab, tr("tab_events"))
 
         # -----------------------------------------------------------------
@@ -2178,6 +2180,7 @@ class MainWindow(QMainWindow):
         self.holter_af_table.cellClicked.connect(self._on_holter_af_clicked)
         holter_layout.addWidget(self.holter_af_table, stretch=1)
 
+        self._holter_tab = holter_tab
         self.tabs.addTab(holter_tab, tr("tab_holter"))
         self.tabs.addTab(self._beats_tab_widget, tr("tab_beats"))
 
@@ -2308,6 +2311,7 @@ class MainWindow(QMainWindow):
         scroll_meta.setWidget(scroll_content)
         meta_layout.addWidget(scroll_meta)
 
+        self._metadata_tab = metadata_tab
         self.tabs.addTab(metadata_tab, tr("tab_metadata"))
 
         side_layout.addWidget(self.tabs)
@@ -2775,24 +2779,21 @@ class MainWindow(QMainWindow):
             self.combo_grid.setCurrentIndex(curr_g_idx)
             self.combo_grid.blockSignals(False)
 
-        # Tabs
-        self.tabs.setTabText(0, tr("tab_overview"))
-        self.tabs.setTabText(1, tr("tab_events"))
-        self.tabs.setTabText(2, tr("tab_beats"))
-        if self.tabs.count() >= 7:
-            self.tabs.setTabText(3, tr("tab_qtrr"))
-            self.tabs.setTabText(4, tr("tab_holter"))
-            self.tabs.setTabText(5, tr("tab_butterfly"))
-            self.tabs.setTabText(6, tr("tab_metadata"))
-        elif self.tabs.count() >= 6:
-            self.tabs.setTabText(3, tr("tab_qtrr"))
-            self.tabs.setTabText(4, tr("tab_holter"))
-            self.tabs.setTabText(5, tr("tab_metadata"))
-        elif self.tabs.count() >= 5:
-            self.tabs.setTabText(3, tr("tab_qtrr"))
-            self.tabs.setTabText(4, tr("tab_metadata"))
-        else:
-            self.tabs.setTabText(3, tr("tab_metadata"))
+        # Tabs (lookup by widget identity via indexOf so tab order cannot drift)
+        for attr_name, tr_key in (
+            ("_overview_tab", "tab_overview"),
+            ("_events_tab", "tab_events"),
+            ("_holter_tab", "tab_holter"),
+            ("_beats_tab_widget", "tab_beats"),
+            ("tab_butterfly", "tab_butterfly"),
+            ("_qtrr_tab_widget", "tab_qtrr"),
+            ("_metadata_tab", "tab_metadata"),
+        ):
+            tab_widget = getattr(self, attr_name, None)
+            if tab_widget is not None:
+                tab_idx = self.tabs.indexOf(tab_widget)
+                if isinstance(tab_idx, int) and tab_idx >= 0:
+                    self.tabs.setTabText(tab_idx, tr(tr_key))
         if hasattr(self, "holter_trends_table"):
             self.holter_trends_table.setHorizontalHeaderLabels([
                 tr("holter_hdr_hour"),

@@ -643,7 +643,7 @@ def analyze_ecg(
         if qrs_lead is not None and qrs_lead in conditioned_cache and qrs_lead not in top_leads:
             top_leads = [qrs_lead] + top_leads[:4]
         backend_name = getattr(config.detection_cfg, "qrs_backend", "adaptive_derivative")
-        t_slope = getattr(config.detection_cfg, "t_wave_slope_ratio", 0.50)
+        t_slope = getattr(config.detection_cfg, "t_wave_slope_ratio", 0.60)
         ref_ms = config.detection_cfg.refractory_period_ms
         per_lead_peaks: list[np.ndarray] = []
         primary_peaks = np.array([], dtype=int)
@@ -707,7 +707,7 @@ def analyze_ecg(
             fs,
             config.detection_cfg.refractory_period_ms,
             backend=getattr(config.detection_cfg, "qrs_backend", "adaptive_derivative"),
-            t_wave_slope_ratio=getattr(config.detection_cfg, "t_wave_slope_ratio", 0.50),
+            t_wave_slope_ratio=getattr(config.detection_cfg, "t_wave_slope_ratio", 0.60),
             diagnostics_out=qrs_diag if getattr(config.detection_cfg, "collect_diagnostics", False) else None,
             hf_ratios=hf_ratios,
         )
@@ -1053,7 +1053,7 @@ def analyze_ecg(
                 "diagnostics": {
                     "qrs_backend": getattr(config.detection_cfg, "qrs_backend", "adaptive_derivative"),
                     "refractory_period_ms": float(config.detection_cfg.refractory_period_ms),
-                    "t_wave_slope_ratio": float(getattr(config.detection_cfg, "t_wave_slope_ratio", 0.50)),
+                    "t_wave_slope_ratio": float(getattr(config.detection_cfg, "t_wave_slope_ratio", 0.60)),
                     "qrs_lead": qrs_lead,
                     "delineation_lead": delineation_lead,
                     "low_t_amplitude_warning": low_t_amplitude_warning,
@@ -1184,7 +1184,9 @@ def analyze_ecg_stream(
             if not lead_names_list or len(lead_names_list) != n_ch_leads:
                 lead_names_list = [f"Lead_{i + 1}" for i in range(n_ch_leads)]
             elif len(set(lead_names_list)) != len(lead_names_list):
-                lead_names_list = [f"{name}_{i + 1}" for i, name in enumerate(lead_names_list)]
+                from repolaris.io.wfdb_reader import deduplicate_lead_names
+
+                lead_names_list = deduplicate_lead_names(lead_names_list)
             if active_lead_idx >= n_ch_leads:
                 active_lead_idx = 0
 

@@ -116,7 +116,7 @@ def _generate_hourly_trends_proxy(
             parsed_af.append((float(s_t), float(e_t)))
 
     # Code constants matching pipeline.py _BEAT_CLASSES / _RHYTHM_PATTERNS
-    # BeatClass: NORMAL=0, PAC=1, PVC=2; RhythmPattern: COUPLET=4, VT_RUN=5
+    # BeatClass: NORMAL=0, PVC=1, PAC=2; RhythmPattern: COUPLET=3, VT_RUN=4
     bins: list[HourlyTrendBin] = []
     for b_idx in range(num_bins):
         b_start = b_idx * bin_size_sec
@@ -166,10 +166,10 @@ def _generate_hourly_trends_proxy(
 
         b_bc = bc[mask]
         b_rc = rc[mask]
-        pvc_cnt = int(np.sum(b_bc == 2))
-        pac_cnt = int(np.sum(b_bc == 1))
-        couplet_cnt = int(np.sum(b_rc == 4)) // 2
-        vt_cnt = int(np.sum(b_rc == 5))
+        pvc_cnt = int(np.sum(b_bc == 1))
+        pac_cnt = int(np.sum(b_bc == 2))
+        couplet_cnt = int(np.sum(b_rc == 3)) // 2
+        vt_cnt = int(np.sum(b_rc == 4))
 
         # Exact hourly pauses directly from beat_arr["rr_sec"] >= 2.0 (immune to event list capping)
         b_pauses = b_rrs[b_rrs >= 2.0]

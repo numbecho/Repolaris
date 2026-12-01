@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "repolaris"
-version = "0.9.20"
+version = "0.9.22"
 description = "Modern Python framework for continuous ECG waveform analysis, ventricular repolarization, and arrhythmia triage"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -154,7 +154,7 @@ check_untyped_defs = true
 [tool.briefcase]
 project_name = "Repolaris"
 bundle = "org.repolaris"
-version = "0.9.20"
+version = "0.9.22"
 url = "https://github.com/numbecho/repolaris"
 author = "Repolaris Contributors"
 author_email = "ssdnam7t@pm.me"

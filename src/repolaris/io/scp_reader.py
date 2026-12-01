@@ -96,14 +96,17 @@ def _decode_cen_default_huffman(payload: bytes, expected_samples: int) -> np.nda
 
     Per CEN EN 1064 Section 5.4.3.2, bits are read MSB-first within each byte.
     """
-    out = np.empty(expected_samples, dtype=np.int32)
+    if expected_samples <= 0 or not payload:
+        return np.empty(0, dtype=np.int32)
     n_bytes = len(payload)
-    bit_pos = 0
     total_bits = n_bytes * 8
+    safe_expected = min(int(expected_samples), max(1, total_bits), 100_000_000)
+    out = np.empty(safe_expected, dtype=np.int32)
+    bit_pos = 0
     trie = _DEFAULT_HUFFMAN_TRIE
     count = 0
 
-    while count < expected_samples and bit_pos < total_bits:
+    while count < safe_expected and bit_pos < total_bits:
         node = trie
         while "leaf" not in node:
             if bit_pos >= total_bits:
@@ -250,6 +253,8 @@ def read_scp_ecg(filepath: str | Path | os.PathLike[str]) -> SCPRecord:
 
     # Section 3 Header is 16 bytes
     s3_body = s3_off + 16
+    if s3_body + 2 > s3_off + s3_len:
+        raise ValueError("Corrupt SCP-ECG file: Section 3 truncated.")
     n_leads = data[s3_body]
     s3_flags = data[s3_body + 1]
     ref_beat_subtracted = bool(s3_flags & 0x01)
@@ -298,17 +303,27 @@ def read_scp_ecg(filepath: str | Path | os.PathLike[str]) -> SCPRecord:
 
             if qrs_zones:
                 s5_len, s5_off = sec_pointers[5]
+                if s5_off + s5_len > len(data) or s5_len < 22:
+                    raise ValueError("Corrupt SCP-ECG file: Section 5 extends beyond file boundary or is truncated.")
                 s5_body = s5_off + 16
+                s5_end = s5_off + s5_len
                 _s5_avm, s5_dt_us, s5_diff, _s5_res = struct.unpack("<HHBB", data[s5_body : s5_body + 6])
                 s5_ptr = s5_body + 6
+                if s5_ptr + 2 * n_leads > s5_end:
+                    raise ValueError("Corrupt SCP-ECG file: Section 5 byte-count table truncated.")
                 s5_byte_counts = []
                 for _ in range(n_leads):
                     s5_byte_counts.append(struct.unpack("<H", data[s5_ptr : s5_ptr + 2])[0])
                     s5_ptr += 2
-                ref_n_samples = int(round((ref_len_ms * 1000.0) / max(1, s5_dt_us))) if ref_len_ms > 0 else 600
+                ref_n_samples = min(
+                    60_000,
+                    max(1, int(round((ref_len_ms * 1000.0) / max(1, s5_dt_us))) if ref_len_ms > 0 else 600),
+                )
                 ref_beat_signals = []
                 for ch in range(n_leads):
                     cnt5 = s5_byte_counts[ch]
+                    if s5_ptr + cnt5 > s5_end:
+                        raise ValueError("Corrupt SCP-ECG file: Section 5 waveform payload truncated.")
                     b5 = data[s5_ptr : s5_ptr + cnt5]
                     s5_ptr += cnt5
                     if use_default_huffman:
@@ -330,11 +345,16 @@ def read_scp_ecg(filepath: str | Path | os.PathLike[str]) -> SCPRecord:
         raise ValueError("Section 6 extends beyond file boundary.")
 
     s6_body = s6_off + 16
+    s6_end = s6_off + s6_len
+    if s6_body + 6 > s6_end:
+        raise ValueError("Corrupt SCP-ECG file: Section 6 header truncated.")
     avm_nv, sample_interval_us, diff_mode, _bimodal = struct.unpack("<HHBB", data[s6_body : s6_body + 6])
     avm_nv = avm_nv if avm_nv > 0 else 5000  # Default 5 uV per LSB = 5000 nV
     fs = 1_000_000.0 / sample_interval_us if sample_interval_us > 0 else 500.0
 
     cur_ptr = s6_body + 6
+    if cur_ptr + 2 * n_leads > s6_end:
+        raise ValueError("Corrupt SCP-ECG file: Section 6 byte-count table truncated.")
     lead_byte_counts = []
     for _ in range(n_leads):
         cnt = struct.unpack("<H", data[cur_ptr : cur_ptr + 2])[0]
@@ -344,6 +364,8 @@ def read_scp_ecg(filepath: str | Path | os.PathLike[str]) -> SCPRecord:
     signals: list[np.ndarray] = []
     for ch in range(n_leads):
         cnt = lead_byte_counts[ch]
+        if cur_ptr + cnt > s6_end:
+            raise ValueError("Corrupt SCP-ECG file: Section 6 waveform payload truncated.")
         ch_bytes = data[cur_ptr : cur_ptr + cnt]
         cur_ptr += cnt
 

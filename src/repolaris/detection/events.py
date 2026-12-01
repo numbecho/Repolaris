@@ -77,7 +77,7 @@ def _detect_clinical_events_proxy(
     short_qt_idx = np.flatnonzero(qtc_b <= short_qt_thresh_ms)
     tachy_idx = np.flatnonzero(hrs >= tachy_thresh_bpm)
     brady_idx = np.flatnonzero(hrs <= brady_thresh_bpm)
-    pvc_idx = np.flatnonzero(bc == 2)  # BeatClass.PVC code == 2
+    pvc_idx = np.flatnonzero(bc == 1)  # BeatClass.PVC code == 1 (matches pipeline._BEAT_CLASSES)
 
     valid_hr_idx = np.flatnonzero(np.isfinite(hrs) & (hrs > 0.0))
     n_extremes = 2 if len(valid_hr_idx) > 0 else 0

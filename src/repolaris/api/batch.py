@@ -99,6 +99,9 @@ def _extract_batch_row(
     af_d = res.get("af_report") or {}
     sqi_d = res.get("sqi") or {}
 
+    ectopic_d = res.get("ectopic_summary") or summ.get("ectopic_summary") or {}
+    twa_mma = twa_d.get("mma") or {}
+
     return {
         "file_name": file_path.name,
         "file_path": str(file_path),
@@ -106,20 +109,25 @@ def _extract_batch_row(
         "error_message": "",
         "execution_mode": mode,
         "sampling_rate_hz": round(float(res.get("fs", 500.0) or 500.0), 1),
-        "total_beats": int(summ.get("num_beats", len(res.get("beats") or []))),
+        "total_beats": int(summ.get("total_beats", summ.get("num_beats", len(res.get("beats") or [])))),
         "mean_hr_bpm": round(float(summ.get("mean_hr_bpm", 0.0) or 0.0), 2),
         "mean_qt_ms": round(float(summ.get("mean_qt_ms", 0.0) or 0.0), 2),
         "mean_qtc_bazett_ms": round(float(summ.get("mean_qtc_bazett_ms", 0.0) or 0.0), 2),
         "mean_qtc_fridericia_ms": round(float(summ.get("mean_qtc_fridericia_ms", 0.0) or 0.0), 2),
         "mean_qtc_framingham_ms": round(float(summ.get("mean_qtc_framingham_ms", 0.0) or 0.0), 2),
         "mean_qtc_hodges_ms": round(float(summ.get("mean_qtc_hodges_ms", 0.0) or 0.0), 2),
-        "mean_j_tpeak_ms": round(float(summ.get("mean_j_tpeak_ms", 0.0) or 0.0), 2),
-        "mean_j_tpeakc_ms": round(float(summ.get("mean_j_tpeakc_ms", 0.0) or 0.0), 2),
+        "mean_j_tpeak_ms": round(float(summ.get("mean_jt_peak_ms", summ.get("mean_j_tpeak_ms", 0.0)) or 0.0), 2),
+        "mean_j_tpeakc_ms": round(float(summ.get("mean_jt_peak_c_ms", summ.get("mean_j_tpeakc_ms", 0.0)) or 0.0), 2),
         "mean_tpe_ms": round(float(summ.get("mean_tpe_ms", 0.0) or 0.0), 2),
         "mean_tpe_qt_ratio": round(float(summ.get("mean_tpe_qt_ratio", 0.0) or 0.0), 4),
         "stv_qt_ms": round(float(qtv.get("stv_qt_ms", summ.get("stv_qt_ms", 0.0)) or 0.0), 3),
         "ltv_qt_ms": round(float(qtv.get("ltv_qt_ms", summ.get("ltv_qt_ms", 0.0)) or 0.0), 3),
-        "tdp_risk_category": str(qtv.get("tdp_risk_category", summ.get("tdp_risk_category", "LOW_TDP_RISK"))),
+        "tdp_risk_category": str(
+            qtv.get(
+                "risk_category",
+                qtv.get("tdp_risk_category", summ.get("stv_risk_category", summ.get("tdp_risk_category", "LOW_TDP_RISK"))),
+            )
+        ),
         "t_wave_asymmetry_ratio": round(float(tmorph.get("mean_asymmetry_ratio", 1.0) or 1.0), 3),
         "t_wave_flatness_score": round(float(tmorph.get("mean_flatness_score", 0.0) or 0.0), 3),
         "t_wave_notched_pct": round(float(tmorph.get("notched_beats_pct", 0.0) or 0.0), 2),
@@ -130,10 +138,10 @@ def _extract_batch_row(
         "qtrr_slope_beta": round(float(qtrr_d.get("slope", 0.0) or 0.0), 4),
         "hysteresis_lambda_star": round(float(hyst_d.get("optimal_lambda", 0.0) or 0.0), 4),
         "hysteresis_t90_sec": round(float(hyst_d.get("t90_sec", 0.0) or 0.0), 2),
-        "hrv_sdnn_ms": round(float(hrv_d.get("sdnn_ms", 0.0) or 0.0), 2),
-        "hrv_rmssd_ms": round(float(hrv_d.get("rmssd_ms", 0.0) or 0.0), 2),
-        "hrt_category": str(hrt_d.get("risk_category", "CATEGORY_0_NORMAL")),
-        "peak_mma_twa_uv": round(float((twa_d.get("mma") or {}).get("peak_twa_uv", 0.0) or 0.0), 2),
+        "hrv_sdnn_ms": round(float(hrv_d.get("sdnn", hrv_d.get("sdnn_ms", 0.0)) or 0.0), 2),
+        "hrv_rmssd_ms": round(float(hrv_d.get("rmssd", hrv_d.get("rmssd_ms", 0.0)) or 0.0), 2),
+        "hrt_category": str(hrt_d.get("category", hrt_d.get("risk_category", "CATEGORY_0_NORMAL"))),
+        "peak_mma_twa_uv": round(float(twa_mma.get("max_v_mma_uv", twa_mma.get("peak_twa_uv", 0.0)) or 0.0), 2),
         "prsa_dc_ms": round(float(prsa_d.get("dc_ms", 0.0) or 0.0), 2),
         "prsa_ac_ms": round(float(prsa_d.get("ac_ms", 0.0) or 0.0), 2),
         "prsa_risk_category": str(prsa_d.get("risk_category", "INSUFFICIENT_DATA")),
@@ -148,8 +156,8 @@ def _extract_batch_row(
         "circadian_delta_qtcf_ms": round(float(circ_d.get("delta_qtcf_night_minus_day_ms", 0.0) or 0.0), 2),
         "circadian_verdict": str(circ_d.get("verdict", "SINGLE_EPOCH_RECORDING")),
         "af_burden_pct": round(float(af_d.get("af_burden_pct", 0.0) or 0.0), 2),
-        "pvc_count": int(summ.get("pvc_count", 0) or 0),
-        "pac_count": int(summ.get("pac_count", 0) or 0),
+        "pvc_count": int(ectopic_d.get("pvc_count", summ.get("pvc_count", 0)) or 0),
+        "pac_count": int(ectopic_d.get("pac_count", summ.get("pac_count", 0)) or 0),
         "sqi_verdict": str(sqi_d.get("verdict", "UNKNOWN")),
     }
 

@@ -119,7 +119,7 @@ def test_qrs_searchback_bounded_on_long_silent_gap() -> None:
 
 def test_read_wfdb_format_310_roundtrip(tmp_path: Path) -> None:
     """Format 310 (3 signed 10-bit samples per 4 bytes) must decode exact multi-channel values."""
-    # Pack 6 samples (3 frames x 2 leads): [-512, 511, -1, 0, 123, -256]
+    # Pack 6 samples (3 frames x 2 leads): [-511, 511, -1, 0, 123, -256] (avoid -512 WFDB sentinel)
     vals = [-511, 511, -1, 0, 123, -256]
     raw_bytes = bytearray()
     for k in range(0, len(vals), 3):
@@ -908,7 +908,7 @@ def test_v0915_vectorized_stream_events_cap_and_hourly_pauses() -> None:
     arr["r_peak_sample"] = np.arange(n_beats, dtype=np.int64) * int(0.8 * fs)
     arr["rr_sec"] = 0.8
     arr["qt_sec"] = 0.38
-    arr["beat_class_code"] = 2  # 5000 PVCs to trigger truncation
+    arr["beat_class_code"] = 1  # 5000 PVCs to trigger truncation (BeatClass.PVC == 1)
     arr["rr_sec"][100] = 2.8  # CRITICAL pause
     arr["rr_sec"][200] = 2.2  # WARNING pause
 

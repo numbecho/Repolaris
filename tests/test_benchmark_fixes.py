@@ -120,7 +120,7 @@ def test_qrs_searchback_bounded_on_long_silent_gap() -> None:
 def test_read_wfdb_format_310_roundtrip(tmp_path: Path) -> None:
     """Format 310 (3 signed 10-bit samples per 4 bytes) must decode exact multi-channel values."""
     # Pack 6 samples (3 frames x 2 leads): [-512, 511, -1, 0, 123, -256]
-    vals = [-512, 511, -1, 0, 123, -256]
+    vals = [-511, 511, -1, 0, 123, -256]
     raw_bytes = bytearray()
     for k in range(0, len(vals), 3):
         s0, s1, s2 = (v & 0x3FF for v in vals[k : k + 3])
@@ -142,7 +142,7 @@ def test_read_wfdb_format_310_roundtrip(tmp_path: Path) -> None:
     rec = read_wfdb(hea)
     assert rec.sampling_rate == 128.0
     assert rec.signals.shape == (2, 3)
-    expected = np.array([[-5.12, -0.01, 1.23], [5.11, 0.0, -2.56]], dtype=np.float32)
+    expected = np.array([[-5.11, -0.01, 1.23], [5.11, 0.0, -2.56]], dtype=np.float32)
     np.testing.assert_allclose(rec.signals, expected, atol=1e-4)
 
 

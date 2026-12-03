@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import statistics
 from collections import deque
 
 import numpy as np
@@ -109,7 +110,7 @@ def _apply_adaptive_threshold_and_t_guard(
             seg = signal[b_start:b_end]
             if seg.size < 4:
                 continue
-            seg_clean = seg[np.isfinite(seg)]
+            seg_clean = seg[np.isfinite(seg)].astype(np.float64, copy=False)
             if seg_clean.size < 4:
                 continue
             block_p2p = float(np.max(seg_clean) - np.min(seg_clean))
@@ -117,8 +118,8 @@ def _apply_adaptive_threshold_and_t_guard(
             mad_base = float(np.median(np.abs(seg_clean - med_b))) + 1e-4
             snr_b = block_p2p / mad_base
             hf_b = float(hf_arr[bi]) if (hf_arr is not None and bi < len(hf_arr)) else 0.0
-            centered = seg_clean - float(np.mean(seg_clean))
-            var_b = float(np.mean(centered * centered))
+            centered = seg_clean - float(seg_clean.mean())
+            var_b = float(centered.dot(centered)) / centered.size
             kurt_b = float(np.mean(centered**4) / (var_b * var_b) - 3.0) if var_b > 1e-12 else 0.0
 
             # Strict evaluation precedence: Tier 3 (Severe Broadband Artifact) -> Tier 1 (Clean Low-Amp) -> Tier 2
@@ -135,14 +136,6 @@ def _apply_adaptive_threshold_and_t_guard(
 
     def _is_tier3(sample_idx: int) -> bool:
         return bool(block_tier3[_block_index(sample_idx)])
-
-    def _passes_amp_floor(sample_idx: int) -> bool:
-        if signal is None or base_floor <= 0.0:
-            return True
-        win = signal[max(0, sample_idx - rad40) : min(n_samples, sample_idx + rad40 + 1)]
-        if win.size == 0:
-            return False
-        return float(np.max(win) - np.min(win)) >= float(block_floors[_block_index(sample_idx)])
 
     # Refractory-separated peak seeding over initial <=4s window (immune to both single spikes and MAD-clipping)
     init_n = min(n_samples, max(10, int(round(4.0 * fs))))
@@ -187,6 +180,7 @@ def _apply_adaptive_threshold_and_t_guard(
     r_amp_buf: deque[float] = deque(maxlen=8)
     refractory_rejected = 0
     t_wave_rejected = 0
+    seen_soft_rejected: set[int] = set()
     soft_skip_streak = 0
     split_guard_samples = max(hard_ref_samples, int(round(0.240 * fs)))
     init_silence_samples = int(round(4.0 * fs))
@@ -266,25 +260,41 @@ def _apply_adaptive_threshold_and_t_guard(
             refractory_rejected += 1
             continue
 
-        npki = float(np.median(noise_peaks_buf))
-        spki = max(float(np.median(qrs_peaks_buf)), 2.0 * npki, 1e-6)
+        npki = float(statistics.median(noise_peaks_buf))
+        spki = max(float(statistics.median(qrs_peaks_buf)), 2.0 * npki, 1e-6)
         thr1 = npki + 0.25 * (spki - npki)
         thr2 = max(0.4 * thr1, npki + 0.10 * (spki - npki))
         eff_thr1 = 2.0 * thr1 if _is_tier3(cp) else thr1
-        ref_rr = float(np.median(rr_history)) if rr_history else mean_rr
-        soft_zone_end = int(round(np.clip(0.45 * ref_rr, 0.360 * fs, 0.480 * fs)))
-        cand_slope = float(np.max(abs_diff[max(0, cp - rad40) : min(n_samples, cp + rad40 + 1)]))
-        cand_amp = _beat_p2p(cp)
-        ref_r_slope = float(np.median(r_slope_buf)) if r_slope_buf else 0.0
-        ref_r_amp = float(np.median(r_amp_buf)) if r_amp_buf else 0.0
 
-        if val >= eff_thr1 and _passes_amp_floor(cp):
+        cand_amp = 0.0
+        amp_ok = False
+        if val >= eff_thr1:
+            if signal is None or base_floor <= 0.0:
+                cand_amp = _beat_p2p(cp)
+                amp_ok = True
+            else:
+                cand_amp = _beat_p2p(cp)
+                amp_ok = cand_amp >= float(block_floors[_block_index(cp)])
+
+        if amp_ok:
+            ref_rr = float(statistics.median(rr_history)) if rr_history else mean_rr
+            if not np.isfinite(ref_rr):
+                ref_rr = mean_rr
+            soft_zone_end = int(round(min(0.480 * fs, max(0.360 * fs, 0.45 * ref_rr))))
+            cand_slope = float(np.max(abs_diff[max(0, cp - rad40) : min(n_samples, cp + rad40 + 1)]))
+            ref_r_slope = float(statistics.median(r_slope_buf)) if r_slope_buf else 0.0
+            ref_r_amp = float(statistics.median(r_amp_buf)) if r_amp_buf else 0.0
+
             rej = _classify_soft_rejection(cp, cand_slope, cand_amp, soft_zone_end, ref_r_slope, ref_r_amp)
             if rej == "split":
-                refractory_rejected += 1
+                if cp not in seen_soft_rejected:
+                    seen_soft_rejected.add(cp)
+                    refractory_rejected += 1
                 continue
             if rej == "t_wave":
-                t_wave_rejected += 1
+                if cp not in seen_soft_rejected:
+                    seen_soft_rejected.add(cp)
+                    t_wave_rejected += 1
                 noise_peaks_buf.append(val)
                 continue
 
@@ -293,7 +303,7 @@ def _apply_adaptive_threshold_and_t_guard(
                 rr_history.append(rr_curr)
                 if len(rr_history) > 8:
                     rr_history.pop(0)
-                mean_rr = float(np.mean(rr_history))
+                mean_rr = sum(rr_history) / len(rr_history)
             accepted.append(cp)
             if _should_update_ref_buffers(rr_curr, cand_slope, cand_amp, soft_zone_end, ref_rr, ref_r_slope, ref_r_amp):
                 qrs_peaks_buf.append(val)
@@ -308,6 +318,12 @@ def _apply_adaptive_threshold_and_t_guard(
             in_lead_in_silence = bool(not accepted and cp > init_silence_samples)
 
             if in_searchback or in_lead_in_silence:
+                ref_rr = float(statistics.median(rr_history)) if rr_history else mean_rr
+                if not np.isfinite(ref_rr):
+                    ref_rr = mean_rr
+                soft_zone_end = int(round(min(0.480 * fs, max(0.360 * fs, 0.45 * ref_rr))))
+                ref_r_slope = float(statistics.median(r_slope_buf)) if r_slope_buf else 0.0
+                ref_r_amp = float(statistics.median(r_amp_buf)) if r_amp_buf else 0.0
                 max_sb_samples = max(hard_ref_samples + 1, int(round(max(2.5 * mean_rr, 3.0 * fs))))
                 min_sb_sample = (
                     max(accepted[-1] + hard_ref_samples, cp - max_sb_samples)
@@ -327,15 +343,21 @@ def _apply_adaptive_threshold_and_t_guard(
                     if _is_tier3(cand_j):
                         continue
                     v_j = float(envelope[cand_j])
-                    if v_j >= thr2 and v_j > sb_best_val and _passes_amp_floor(cand_j):
-                        sl_j = float(np.max(abs_diff[max(0, cand_j - rad40) : min(n_samples, cand_j + rad40 + 1)]))
+                    if v_j >= thr2 and v_j > sb_best_val:
                         amp_j = _beat_p2p(cand_j)
+                        if signal is not None and base_floor > 0.0 and amp_j < float(block_floors[_block_index(cand_j)]):
+                            continue
+                        sl_j = float(np.max(abs_diff[max(0, cand_j - rad40) : min(n_samples, cand_j + rad40 + 1)]))
                         rej_j = _classify_soft_rejection(cand_j, sl_j, amp_j, soft_zone_end, ref_r_slope, ref_r_amp)
                         if rej_j == "split":
-                            refractory_rejected += 1
+                            if cand_j not in seen_soft_rejected:
+                                seen_soft_rejected.add(cand_j)
+                                refractory_rejected += 1
                             continue
                         if rej_j == "t_wave":
-                            t_wave_rejected += 1
+                            if cand_j not in seen_soft_rejected:
+                                seen_soft_rejected.add(cand_j)
+                                t_wave_rejected += 1
                             continue
                         sb_best_val = v_j
                         sb_best_cp = cand_j
@@ -349,7 +371,7 @@ def _apply_adaptive_threshold_and_t_guard(
                         rr_history.append(rr_sb)
                         if len(rr_history) > 8:
                             rr_history.pop(0)
-                        mean_rr = float(np.mean(rr_history))
+                        mean_rr = sum(rr_history) / len(rr_history)
                     accepted.append(sb_best_cp)
                     if _should_update_ref_buffers(
                         rr_sb, sb_best_slope, sb_best_amp, soft_zone_end, ref_rr, ref_r_slope, ref_r_amp
@@ -378,17 +400,23 @@ def _apply_adaptive_threshold_and_t_guard(
                         if _is_tier3(cand_j):
                             continue
                         v_j = float(envelope[cand_j])
-                        if v_j >= fb_thr and v_j > fb_best_val and _passes_amp_floor(cand_j):
-                            sl_j = float(np.max(abs_diff[max(0, cand_j - rad40) : min(n_samples, cand_j + rad40 + 1)]))
+                        if v_j >= fb_thr and v_j > fb_best_val:
                             amp_j = _beat_p2p(cand_j)
+                            if signal is not None and base_floor > 0.0 and amp_j < float(block_floors[_block_index(cand_j)]):
+                                continue
+                            sl_j = float(np.max(abs_diff[max(0, cand_j - rad40) : min(n_samples, cand_j + rad40 + 1)]))
                             rej_j = _classify_soft_rejection(
                                 cand_j, sl_j, amp_j, soft_zone_end, ref_r_slope, ref_r_amp
                             )
                             if rej_j == "split":
-                                refractory_rejected += 1
+                                if cand_j not in seen_soft_rejected:
+                                    seen_soft_rejected.add(cand_j)
+                                    refractory_rejected += 1
                                 continue
                             if rej_j == "t_wave":
-                                t_wave_rejected += 1
+                                if cand_j not in seen_soft_rejected:
+                                    seen_soft_rejected.add(cand_j)
+                                    t_wave_rejected += 1
                                 continue
                             fb_best_val = v_j
                             fb_best_cp = cand_j
@@ -401,7 +429,7 @@ def _apply_adaptive_threshold_and_t_guard(
                             rr_history.append(rr_fb)
                             if len(rr_history) > 8:
                                 rr_history.pop(0)
-                            mean_rr = float(np.mean(rr_history))
+                            mean_rr = sum(rr_history) / len(rr_history)
                         accepted.append(fb_best_cp)
                         qrs_peaks_buf = deque([fb_best_val], maxlen=8)
                         noise_peaks_buf = deque([npki_seed], maxlen=8)

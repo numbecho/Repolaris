@@ -19,6 +19,7 @@ Implements:
 
 from __future__ import annotations
 
+import statistics
 from typing import Any
 
 import numpy as np
@@ -53,7 +54,8 @@ def evaluate_beat_t_morphology(
         Dictionary with `asymmetry_ratio`, `asymmetry_index`, `symmetry_score`,
         `flatness_score`, `is_notched`, `is_biphasic`, `notch_score`, and `t_amplitude_mv`.
     """
-    n_sig = len(signal)
+    signal_arr = np.asarray(signal, dtype=np.float64)
+    n_sig = len(signal_arr)
     j_idx = int(np.clip(j_point_sample, 0, max(0, n_sig - 1)))
     te_idx = int(np.clip(t_end_sample, j_idx + 1, max(1, n_sig - 1)))
     tp_idx = int(np.clip(t_peak_sample, j_idx + 1, max(j_idx + 1, te_idx - 1)))
@@ -72,9 +74,17 @@ def evaluate_beat_t_morphology(
 
     # Reference baseline from post-T segment (or terminal T-end samples)
     post_end = min(n_sig, te_idx + max(3, int(round(0.040 * fs))))
-    iso_level = float(np.median(signal[te_idx:post_end])) if post_end > te_idx else float(signal[te_idx])
+    if post_end > te_idx:
+        post_seg = signal_arr[te_idx:post_end]
+        iso_level = (
+            float(statistics.median(post_seg.tolist()))
+            if bool(np.all(np.isfinite(post_seg)))
+            else float(np.median(post_seg))
+        )
+    else:
+        iso_level = float(signal_arr[te_idx])
 
-    t_seg = np.asarray(signal[j_idx : te_idx + 1], dtype=np.float64) - iso_level
+    t_seg = signal_arr[j_idx : te_idx + 1] - iso_level
     tp_rel = int(np.clip(tp_idx - j_idx, 1, max(1, len(t_seg) - 2)))
 
     asc_seg = np.abs(t_seg[: tp_rel + 1])
@@ -102,7 +112,7 @@ def evaluate_beat_t_morphology(
     # Calibrated FDA CiPA Flatness score: combines 80%-peak plateau width and low-amplitude damping
     if dom_amp > 1e-5 and len(oriented) >= 5:
         norm_wave = np.clip(oriented / dom_amp, 0.0, 1.0)
-        plateau_frac = float(np.mean(norm_wave >= 0.80))
+        plateau_frac = float((norm_wave >= 0.80).mean())
         amp_damping = max(0.0, min(1.0, (0.15 - min(dom_amp, 0.15)) / 0.15))
         flatness_score = float(np.clip(0.75 * plateau_frac + 0.25 * amp_damping, 0.0, 1.0))
     else:
@@ -120,25 +130,29 @@ def evaluate_beat_t_morphology(
     is_biphasic = False
     if len(smooth_body) >= 7 and dom_amp >= 0.05:
         opp_oriented = -polarity * smooth_body
-        for idx in range(2, len(opp_oriented) - 2):
-            if (
-                opp_oriented[idx] > opp_oriented[idx - 1]
-                and opp_oriented[idx] >= opp_oriented[idx + 1]
-                and opp_oriented[idx] >= max(0.040, 0.25 * dom_amp)
-            ):
-                is_biphasic = True
-                break
+        opp_thresh = max(0.040, 0.25 * dom_amp)
+        opp_mid = opp_oriented[2:-2]
+        if bool(
+            np.any(
+                (opp_mid > opp_oriented[1:-3])
+                & (opp_mid >= opp_oriented[3:-1])
+                & (opp_mid >= opp_thresh)
+            )
+        ):
+            is_biphasic = True
 
     # Notched check: detect two distinct local peaks separated by >= 22 ms with intervening valley >= 20 uV & 8% amp
     is_notched = False
     notch_score = 0.0
     smooth_oriented = polarity * smooth_body
     if len(smooth_oriented) >= 7 and dom_amp >= 0.04:
-        local_max_indices: list[int] = []
-        for idx in range(1, len(smooth_oriented) - 1):
-            if smooth_oriented[idx] > smooth_oriented[idx - 1] and smooth_oriented[idx] >= smooth_oriented[idx + 1]:
-                if smooth_oriented[idx] >= 0.35 * dom_amp:
-                    local_max_indices.append(idx)
+        sm_mid = smooth_oriented[1:-1]
+        peak_mask = (
+            (sm_mid > smooth_oriented[:-2])
+            & (sm_mid >= smooth_oriented[2:])
+            & (sm_mid >= 0.35 * dom_amp)
+        )
+        local_max_indices = (np.flatnonzero(peak_mask) + 1).tolist()
 
         min_sep_samples = max(3, int(round(0.022 * fs)))
         for p_idx in range(len(local_max_indices) - 1):

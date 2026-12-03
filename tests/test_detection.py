@@ -41,5 +41,34 @@ class TestDetection(unittest.TestCase):
         self.assertAlmostEqual(qtc["bazett_ms"], 400.0, places=1)
         self.assertAlmostEqual(qtc["fridericia_ms"], 400.0, places=1)
 
+    def test_t_morphology_accepts_list_and_handles_nan_post_t(self):
+        import math
+        from repolaris.detection.t_morphology import evaluate_beat_t_morphology
+
+        r_peak = int(self.true_r[1])
+        t_peak, t_end = detect_t_end(self.sig, r_peak, self.fs)
+        j_point = r_peak + int(0.04 * self.fs)
+
+        res_arr = evaluate_beat_t_morphology(self.sig, j_point, t_peak, t_end, self.fs)
+        res_list = evaluate_beat_t_morphology(self.sig.tolist(), j_point, t_peak, t_end, self.fs)
+        self.assertEqual(res_arr, res_list)
+
+        sig_nan = self.sig.copy()
+        sig_nan[t_end + 1] = float("nan")
+        res_nan = evaluate_beat_t_morphology(sig_nan, j_point, t_peak, t_end, self.fs)
+        self.assertTrue(math.isnan(res_nan["asymmetry_ratio"]) or res_nan["asymmetry_ratio"] == 1.0)
+
+    def test_adaptive_threshold_float32_direct(self):
+        import numpy as np
+        from repolaris.detection.qrs import _apply_adaptive_threshold_and_t_guard
+
+        sig32 = self.sig.astype(np.float32)
+        env = np.abs(np.diff(sig32, prepend=sig32[0]))
+        peaks64 = _apply_adaptive_threshold_and_t_guard(
+            env.astype(np.float64), env.astype(np.float64), self.fs, signal=self.sig
+        )
+        peaks32 = _apply_adaptive_threshold_and_t_guard(env, env, self.fs, signal=sig32)
+        self.assertEqual(peaks64, peaks32)
+
 if __name__ == "__main__":
     unittest.main()

@@ -511,6 +511,7 @@ class HamiltonBeatClassifier:
                                 crit_width=bool(crit_width),
                                 crit_inv=bool(crit_inv),
                                 in_core=bool(in_core),
+                                beat_index=int(i),
                             )
                             try:
                                 decision = self._pvc_plugin.evaluate(ctx)
@@ -646,6 +647,7 @@ class HamiltonBeatClassifier:
                             crit_width=False,
                             crit_inv=False,
                             in_core=True,
+                            beat_index=int(i),
                         )
                         try:
                             self._pvc_plugin.on_normal_beat(norm_ctx)

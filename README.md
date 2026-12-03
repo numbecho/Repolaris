@@ -2,8 +2,8 @@
 
 **Clinical ECG Analysis, Ventricular Repolarization, and Ambulatory Holter Workstation**
 
-[![CI/CD](https://github.com/numbecho/repolaris/actions/workflows/build-artifacts.yml/badge.svg)](https://github.com/numbecho/repolaris/actions/workflows/build-artifacts.yml)
-[![Version](https://img.shields.io/badge/Version-v0.9.20-0f766e?style=flat-square)](CHANGELOG.md)
+[![CI/CD](https://github.com/numbecho/Repolaris/actions/workflows/build-artifacts.yml/badge.svg)](https://github.com/numbecho/Repolaris/actions/workflows/build-artifacts.yml)
+[![Version](https://img.shields.io/badge/Version-v1.0.0-0f766e?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/License-Apache%202.0-334155?style=flat-square)](LICENSE)
 [![Documentation](https://img.shields.io/badge/Docs-Wiki-1d4ed8?style=flat-square)](wiki/Home.md)
 
@@ -69,7 +69,7 @@ uv run repolaris                    # launch desktop workstation
 uv run pytest -q && uv run ruff check src tests
 ```
 
-* **Technical & Developer Guides:** [Developer Docs Hub](docs/dev/README.md) · [Architecture Overview](docs/dev/Architecture-Overview.md) · [Algorithms & EC57](docs/wiki/Electrophysiology-and-Algorithms.md) · [Developer Guide](docs/dev/Developer-Guide.md) · [Packaging & CI/CD](docs/dev/Packaging-and-CI-CD-Guide.md)
+* **Technical & Developer Guides:** [Developer Docs Hub](docs/dev/README.md) · [Architecture Overview](docs/dev/Architecture-Overview.md) · [Algorithms & EC57](wiki/Electrophysiology-and-Algorithms.md) · [Developer Guide](docs/dev/Developer-Guide.md) · [Packaging & CI/CD](docs/dev/Packaging-and-CI-CD-Guide.md)
 
 ## License and Academic Citation
 

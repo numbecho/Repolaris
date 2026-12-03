@@ -88,10 +88,10 @@ briefcase build --no-input
 briefcase package --no-input
 ```
 
-The resulting installers are located in `dist/` (matching version `0.9.20` in `pyproject.toml`):
-- **Windows**: `dist/Repolaris-0.9.20.msi`
-- **macOS**: `dist/Repolaris-0.9.20.dmg`
-- **Linux**: `dist/Repolaris-0.9.20.deb` (or `.AppImage`)
+The resulting installers are located in `dist/` (matching version `1.0.0` in `pyproject.toml`):
+- **Windows**: `dist/Repolaris-1.0.0.msi`
+- **macOS**: `dist/Repolaris-1.0.0.dmg`
+- **Linux**: `dist/Repolaris-1.0.0.deb` (or `.AppImage`)
 
 ---
 

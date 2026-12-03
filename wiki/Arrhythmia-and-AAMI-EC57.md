@@ -33,7 +33,7 @@ Repolaris implements the public-domain Patrick Hamilton (2002) Open Source ECG A
 ```python
 from repolaris.detection.hamilton_classifier import HamiltonBeatClassifier
 
-classifier = HamiltonBeatClassifier(fs=500.0, pvc_support="none")
+classifier = HamiltonBeatClassifier(fs=500.0, pvc_support="gbdt")  # or "none" for Stage 1 Hamilton OSEA only
 classified_beats, summary = classifier.classify_recording(signal, r_peaks)
 print(f"Total Beats: {summary['total_beats']} | PVCs: {summary['pvc_count']} | PACs: {summary['pac_count']}")
 print(f"Ectopic Burden: {summary['ectopic_burden_pct']:.2f}% | Clusters Created: {summary['template_cluster_count']}")

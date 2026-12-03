@@ -55,6 +55,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ana_p.add_argument("--export", help="Optional target .pecg path to export the study after analysis")
     ana_p.add_argument("--pdf", help="Optional target .pdf path to generate a clinical PDF report")
     ana_p.add_argument("--stream", action="store_true", help="Use chunked out-of-core streaming for multi-hour Holters")
+    ana_p.add_argument("--pvc-support", default="none", help="Optional Stage 2 PVC-support plugin (none, hamilton, gbdt, or custom)")
 
     exp_p = subparsers.add_parser("export", help="Convert and export an ECG recording to .pecg format")
     exp_p.add_argument("file", help="Path to input ECG recording")
@@ -67,6 +68,7 @@ def _build_parser() -> argparse.ArgumentParser:
     batch_p.add_argument("--json", help="Optional output JSON path for cohort summary")
     batch_p.add_argument("--recursive", action="store_true", help="Recursively scan subdirectories")
     batch_p.add_argument("--stream-threshold-mb", type=float, default=25.0, help="File size threshold (MB) for out-of-core streaming")
+    batch_p.add_argument("--pvc-support", default="none", help="Optional Stage 2 PVC-support plugin (none, hamilton, gbdt, or custom)")
 
     bench_p = subparsers.add_parser("benchmark", help="Run ANSI/AAMI EC57 & CSE fiducial self-certification suite")
     bench_p.add_argument("--input", dest="input_file", help="Optional real ECG file (.hea, .ecg, .pecg) to benchmark")
@@ -75,6 +77,7 @@ def _build_parser() -> argparse.ArgumentParser:
     bench_p.add_argument("--fs", type=float, default=500.0, help="Sampling frequency (Hz)")
     bench_p.add_argument("--duration", type=float, default=25.0, help="Synthetic reference duration (sec)")
     bench_p.add_argument("--hr", type=float, default=72.0, help="Reference heart rate (BPM)")
+    bench_p.add_argument("--pvc-support", default="none", help="Optional Stage 2 PVC-support plugin (none, hamilton, gbdt, or custom)")
 
     return parser
 
@@ -131,6 +134,7 @@ def _run_analyze(args: argparse.Namespace) -> dict[str, Any]:
             fs=fs_init,
             lead=lead_param,
             progress_callback=print_cli_progress,
+            pvc_support=getattr(args, "pvc_support", "none"),
         )
         fs = float(args.fs) if args.fs is not None else float(results.get("fs", fs_init))
         meta = dict(results.get("metadata") or {})
@@ -156,6 +160,7 @@ def _run_analyze(args: argparse.Namespace) -> dict[str, Any]:
             progress_callback=print_cli_progress,
             multi_lead_signals=multi_sigs,
             lead_names=lead_keys if multi_sigs is not None else None,
+            pvc_support=getattr(args, "pvc_support", "none"),
         )
 
     if args.export and sig is not None:
@@ -333,6 +338,7 @@ def main(argv: list[str] | None = None) -> None:
             recursive=args.recursive,
             stream_threshold_mb=args.stream_threshold_mb,
             progress_callback=print_cli_progress,
+            pvc_support=getattr(args, "pvc_support", "none"),
         )
         print(
             f"Batch Cohort Summary: {report['succeeded_count']}/{report['total_files']} succeeded "
@@ -349,7 +355,7 @@ def main(argv: list[str] | None = None) -> None:
             lkeys = list(sigs.keys())
             lparam = int(args.lead) if str(args.lead).isdigit() else str(args.lead)
             sig = sigs[lkeys[min(max(0, lparam), len(lkeys) - 1)]] if isinstance(lparam, int) else sigs.get(lparam, sigs[lkeys[0]])
-            res = AnalysisAPI.analyze_signal(sig, fs=det_fs)
+            res = AnalysisAPI.analyze_signal(sig, fs=det_fs, pvc_support=getattr(args, "pvc_support", "none"))
             ref_path = _Path(args.reference_file)
             ref_data = read_ishne_ann(ref_path) if ref_path.suffix.lower() == ".ann" else read_wfdb_annotations(ref_path)
             pred_peaks = [int(b["r_peak_sample"]) for b in res["beats"]]
@@ -367,6 +373,8 @@ def main(argv: list[str] | None = None) -> None:
             print(f"Record:               {ref_path.stem} ({det_fs:.1f} Hz)")
             print(f"Matched Beats (bxb):  TP={ev['tp']}, FP={ev['fp']}, FN={ev['fn']}")
             print(f"QRS Detection:        Se={ev['sensitivity_pct']:.2f}% | +P={ev['positive_predictivity_pct']:.2f}% | F1={ev['f1_score_pct']:.2f}%")
+            v_m = (ev.get("per_class_metrics") or {}).get("V") or {}
+            print(f"V-Class (PVC):        Se={v_m.get('sensitivity_pct', 0.0):.2f}% | +P={v_m.get('positive_predictivity_pct', 0.0):.2f}% | V_TP={int(v_m.get('tp', 0))} V_FP={int(v_m.get('fp', 0))} V_FN={int(v_m.get('fn', 0))}")
             print("========================================")
             return
         cert = AnalysisAPI.run_self_certification(

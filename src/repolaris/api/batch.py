@@ -173,6 +173,7 @@ class BatchAPI:
         recursive: bool = False,
         stream_threshold_mb: float = 25.0,
         progress_callback: Callable[[float, str], None] | None = None,
+        pvc_support: str = "none",
     ) -> dict[str, Any]:
         """Scans a directory for ECG files, executes fault-isolated analysis, and exports CSV/JSON summaries."""
         root = Path(input_dir)
@@ -205,14 +206,20 @@ class BatchAPI:
             try:
                 size_mb = f_path.stat().st_size / (1024.0 * 1024.0)
                 if size_mb >= stream_threshold_mb:
-                    res = analyze_ecg_stream(f_path)
+                    res = analyze_ecg_stream(f_path, pvc_support=pvc_support)
                     mode = "STREAM"
                 else:
                     leads, fs, meta = load_ecg_dataset(f_path)
                     if not leads:
                         raise ValueError("No ECG leads decoded from container.")
                     first_lead = next(iter(leads.values()))
-                    res = analyze_ecg(first_lead, fs=fs, multi_lead_signals=leads, metadata=meta)
+                    res = analyze_ecg(
+                        first_lead,
+                        fs=fs,
+                        multi_lead_signals=leads,
+                        metadata=meta,
+                        pvc_support=pvc_support,
+                    )
                     mode = "IN_MEMORY"
 
                 row = _extract_batch_row(f_path, res, mode=mode)

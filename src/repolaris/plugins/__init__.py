@@ -53,6 +53,7 @@ class BeatContext:
     crit_width: bool
     crit_inv: bool
     in_core: bool
+    beat_index: int = -1
 
 
 @dataclass(frozen=True)
@@ -130,6 +131,7 @@ class PluginRegistry:
         self._biomarkers: dict[str, BiomarkerHook] = {}
         self._pvc_support: dict[str, PVCSupportFactory] = {}
         self._builtin_pvc_support: dict[str, PVCSupportFactory] = {}
+        self._builtins_loaded: bool = False
 
     def register_qrs_detector(self, name: str, fn: QRSDetectorHook) -> QRSDetectorHook:
         """Registers a custom QRS detector function `(signal, fs) -> r_peaks_array`."""
@@ -167,9 +169,11 @@ class PluginRegistry:
             raise ValueError(f"Reserved or invalid PVC support plugin name: {name!r}.")
         factory = _normalize_pvc_support_factory(hook)
         with self._lock:
-            self._pvc_support[key] = factory
             if builtin:
                 self._builtin_pvc_support[key] = factory
+                self._pvc_support.setdefault(key, factory)
+            else:
+                self._pvc_support[key] = factory
         return hook
 
     def unregister_biomarker(self, name: str) -> bool:
@@ -177,6 +181,14 @@ class PluginRegistry:
         key = name.strip().lower()
         with self._lock:
             return self._biomarkers.pop(key, None) is not None
+
+    def unregister_pvc_support(self, name: str) -> bool:
+        """Removes a custom registered PVC-support plugin by name (preserves built-ins)."""
+        key = name.strip().lower()
+        with self._lock:
+            if key in self._builtin_pvc_support:
+                return False
+            return self._pvc_support.pop(key, None) is not None
 
     def clear_all(self) -> None:
         """Clears all custom registered plugins while preserving built-in delineators and PVC plugins."""
@@ -196,12 +208,26 @@ class PluginRegistry:
         with self._lock:
             return self._t_end_delineators.get(name.strip().lower())
 
+    def _ensure_builtin_pvc_plugins(self) -> None:
+        if self._builtins_loaded:
+            return
+        # Import outside self._lock to prevent AB-BA deadlock with Python's module import lock
+        from repolaris.plugins.registry import register_builtin_pvc_plugins
+
+        with self._lock:
+            if self._builtins_loaded:
+                return
+            register_builtin_pvc_plugins(self)
+            self._builtins_loaded = True
+
     def get_pvc_support(self, name: str) -> PVCSupportFactory | None:
+        self._ensure_builtin_pvc_plugins()
         with self._lock:
             return self._pvc_support.get(name.strip().lower())
 
     def list_plugins(self) -> dict[str, list[str]]:
         """Returns a dictionary listing all registered plugin names by category."""
+        self._ensure_builtin_pvc_plugins()
         with self._lock:
             return {
                 "qrs_detectors": sorted(self._qrs_detectors.keys()),

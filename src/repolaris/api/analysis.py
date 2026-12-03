@@ -67,6 +67,7 @@ class AnalysisAPI:
         multi_lead_signals: np.ndarray | dict[str, np.ndarray] | None = None,
         lead_names: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
+        pvc_support: str = "none",
     ) -> dict[str, Any]:
         """Executes full electrophysiology analysis pipeline on an ECG signal."""
         return analyze_ecg(
@@ -77,6 +78,7 @@ class AnalysisAPI:
             multi_lead_signals=multi_lead_signals,
             lead_names=lead_names,
             metadata=metadata,
+            pvc_support=pvc_support,
         )
 
     @staticmethod
@@ -360,6 +362,7 @@ class AnalysisAPI:
         overlap_sec: float = 5.0,
         config: ECGConfig | None = None,
         progress_callback: Callable[[float, str], None] | None = None,
+        pvc_support: str = "none",
     ) -> dict[str, Any]:
         """Executes bounded-memory chunked Holter analysis across a long recording or file."""
         return analyze_ecg_stream(
@@ -370,6 +373,7 @@ class AnalysisAPI:
             overlap_sec=overlap_sec,
             config=config,
             progress_callback=progress_callback,
+            pvc_support=pvc_support,
         )
 
     @staticmethod

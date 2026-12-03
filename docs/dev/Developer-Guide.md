@@ -70,7 +70,7 @@ pyside6-uic src/repolaris/resources/app.ui -o src/repolaris/resources/ui_app.py
 
 ---
 
-## 4. Plugin Architecture (`src/repolaris/plugins.py`)
+## 4. Plugin Architecture (`src/repolaris/plugins/`)
 
 Repolaris exposes a thread-safe `PluginRegistry` (`GLOBAL_PLUGIN_REGISTRY`) with four decorator extension points:
 

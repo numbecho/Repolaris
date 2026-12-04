@@ -198,8 +198,8 @@ jobs:
       - name: Briefcase Create & Build
         run: |
           if [ "${RUNNER_OS}" = "Linux" ]; then
-            briefcase create --no-input --no-docker
-            briefcase build --no-input --no-docker
+            briefcase create --no-input
+            briefcase build --no-input
           else
             briefcase create --no-input
             briefcase build --no-input
@@ -227,7 +227,7 @@ jobs:
           if [ "${RUNNER_OS}" = "macOS" ]; then
             briefcase package --no-input --adhoc-sign
           elif [ "${RUNNER_OS}" = "Linux" ]; then
-            briefcase package --no-input --no-docker
+            briefcase package --no-input
           else
             briefcase package --no-input
           fi

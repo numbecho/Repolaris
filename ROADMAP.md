@@ -6,7 +6,20 @@ This document tracks architectural milestones, clinical electrophysiology module
 
 ## Completed Milestones
 
-### v0.9.9 — SCP-ECG Huffman 19999, Phasor Delineator, Derived 12-Lead & Native EC57 CLI (Current Release)
+### v1.0.1 — Security Hardening, Virtual GUI, Performance & Packaging Release (Current Release)
+- **[IMPLEMENTED] Virtual GUI & Automatic Holter Streaming (`app.py`, `i18n.py`)**: Replaced O(N) beat table population with O(1) `BeatTableView`/`BeatTableModel`, added automatic out-of-core GUI streaming (`>= 25 MB`) with PyQtGraph downsampling, and exposed Stage 2 `pvc_support` in `SettingsDialog` across all 5 locales.
+- **[IMPLEMENTED] Hot-Path Detection Performance (`qrs.py`, `t_morphology.py`)**: Replaced small-buffer NumPy dispatches with Python `statistics.median`/`dot`/`mean` and vectorized T-wave peak scans (~22% faster with exact output parity).
+- **[IMPLEMENTED] Security Hardening & CI CVE Gating (`hl7_reader.py`, `e3c_reader.py`, `plugins/base.py`, `build-artifacts.yml`)**: Hardened XML, ZIP, and weights loaders against DTD/entity expansion, ZIP bombs, and FIFO deadlocks; raised `pydicom>=3.0.2` and `PySide6>=6.12.0` (`macOS 14.0+`); added `pip-audit` CI gating `briefcase-release` (**229 passing pytest tests**).
+
+### v1.0.0 — Stage 2 GBDT PVC Support, Modular Plugins & Production Release
+- **[IMPLEMENTED] Compiled Pure-NumPy GBDT PVC Plugin (`plugins/gbdt.py`, `weights/gbdt_weights.cbor`)**: Achieved **96.001% aggregate V-class +P** across 7 AAMI EC57 databases (419 records, including `100.0%` +P on unseen `ltdb` and `qtdb`).
+- **[IMPLEMENTED] Modular Plugin Package & Signal Utility Hardening (`plugins/`, `weights/`, `utils/signal.py`)**: Pruned experimental `lda`/`vsa` plugins and hardened synthetic ECG utilities.
+
+### v0.9.10 — Out-of-Core WFDB Format 16 Streaming & 3D SVD Crash Guard
+- **[IMPLEMENTED] Direct `seek`/`read` WFDB Streaming (`wfdb_reader.py`, `ecg_loader.py`)**: Eliminated full-file RAM loads on >250 MB Holter `.dat` files.
+- **[IMPLEMENTED] Non-ECG Channel Filtering & EC57 Span Clipping (`t_morphology.py`, `ec57.py`)**: Resolved all `apnea-ecg` SVD crashes and clipped unannotated Holter tails by default.
+
+### v0.9.9 — SCP-ECG Huffman 19999, Phasor Delineator, Derived 12-Lead & Native EC57 CLI
 - **[IMPLEMENTED] CEN EN 1064 Default Huffman Table `19999` & Section 5 Decoder (`io/scp_reader.py`)**: Decodes compressed SCP-ECG rhythm files, Section 5 reference-beat residuals, and standard CEN EN 1064 Table 8 lead IDs (`61–64`).
 - **[IMPLEMENTED] Derived 12-Lead Reconstruction (`io/ecg_loader.py`)**: Computes `III`, `aVR`, `aVL`, and `aVF` from independent leads `I` and `II` for 8-lead clinical resting ECGs.
 - **[IMPLEMENTED] Martínez et al. (2010) Phasor Transform Delineator (`detection/t_end.py`, `plugins.py`)**: Selectable via `method="phasor"` and registered as a built-in `GLOBAL_PLUGIN_REGISTRY` delineator (`"phasor"`).

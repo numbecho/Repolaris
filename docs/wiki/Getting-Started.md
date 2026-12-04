@@ -6,7 +6,7 @@ This guide walks you through installing Repolaris, setting up your environment, 
 
 ## 1. System Requirements
 
-* **Operating System:** Linux (Ubuntu 20.04+, Debian 11+, Fedora 38+, Arch), macOS (13.0+ Ventura, Apple Silicon & Intel), Windows 10/11 (64-bit).
+* **Operating System:** Linux (Ubuntu 20.04+, Debian 11+, Fedora 38+, Arch), macOS (14.0+ Sonoma, Apple Silicon & Intel), Windows 10/11 (64-bit).
 * **Python Runtime:** Python `>= 3.12` (tested across `3.12`, `3.13`, `3.14`, and experimental `3.15`; `.python-version` defaults `uv` workflows to `3.14`).
 * **Hardware Acceleration:** OpenGL-compatible graphics card recommended for desktop GUI 60fps rendering.
 
@@ -62,10 +62,10 @@ pip install -e ".[packaging]"
 
 ## 3. Verify Installation
 
-Run the **225-test** automated pytest verification suite to confirm that all signal decoders, QTc formulas, autonomic modules, streaming buffers, plugin hooks, and PDF report generators function properly:
+Run the **229-test** automated pytest verification suite to confirm that all signal decoders, QTc formulas, autonomic modules, streaming buffers, plugin hooks, and PDF report generators function properly:
 
 ```bash
-# Recommended: Full pytest suite (225 tests) + Ruff lint
+# Recommended: Full pytest suite (229 tests) + Ruff lint
 uv run ruff check src tests
 QT_QPA_PLATFORM=offscreen uv run pytest -v
 
@@ -73,7 +73,7 @@ QT_QPA_PLATFORM=offscreen uv run pytest -v
 QT_QPA_PLATFORM=offscreen pytest -v
 ```
 
-*(Note: `python3 -m unittest discover tests` executes only the 137 `unittest.TestCase` methods and skips 88 pytest-native tests; always prefer `pytest` for full verification.)*
+*(Note: `python3 -m unittest discover tests` executes only the 137 `unittest.TestCase` methods and skips 92 pytest-native tests; always prefer `pytest` for full verification.)*
 
 ---
 

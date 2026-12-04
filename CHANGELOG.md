@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pipeline, API, CLI & I/O (`pipeline.py`, `api/`, `cli.py`, `pecg_format.py`, `pdf_report.py`):** Preserved memmap slicing in `_iter_array_chunks`, honored explicit 2D `lead` indices and chunk ST episodes in `analyze_ecg_stream`, added upfront `pvc_support` validation, fixed nested `meta["patient"]` round-tripping, guarded `--stream --export`, added atomic file writes and CLI exit codes, and used dynamic `repolaris.__version__` in PDF/About dialogs.
 - **GUI Stability (`app.py`, `annotations.py`):** Renamed `BackgroundTaskWorker.finished` to `result_ready` with safe `_ORPHAN_THREADS` lifecycle, fixed zero-width caliper `KeyError`, empty/invalid file guards, `_close_study()` cleanup, deep-copied PDF export snapshots, and `fs`-aware override timestamps.
 
+### Security
+- **Dependency CVE Floors & Automated Audit (`pyproject.toml`, `uv.lock`, `build-artifacts.yml`):** Raised dependency floors to `pydicom>=3.0.2` (CVE-2026-32711) and `PySide6>=6.12.0` (Qt WebEngine CVEs), raised Briefcase macOS `min_os_version` to `"14.0"` for `macosx_14_0` wheels, synced `uv.lock`, and added a `Dependency CVE Audit (pip-audit, Python 3.12)` CI job gating `briefcase-release`.
+- **Untrusted Input & Resource Hardening (`hl7_reader.py`, `e3c_reader.py`, `plugins/base.py`, `tests/test_security_hardening.py`):** Replaced `ET.parse` with a bounded Expat parser rejecting DTD/entity declarations and enforcing a 250 MB cumulative XML read cap with `os.O_NONBLOCK` + `S_ISREG`; added chunked bounded ZIP reads in `e3c_reader.py` (`2 GB` ECG / `50 MB` QRS); hardened `load_weights_file` with `os.O_NONBLOCK` + `S_ISREG` and a 20 MB cap.
+
 ## [1.0.0] - 2026-12-03 — Stage 2 GBDT PVC Support, Plugin Package & Production Release
 
 ### Added

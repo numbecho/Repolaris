@@ -53,7 +53,7 @@ sudo apt-get install -y \
 
 ### macOS Build Environment
 
-Install the Apple Developer Command Line Tools (macOS `13.0+` minimum deployment target, `universal_build = false` in `pyproject.toml`):
+Install the Apple Developer Command Line Tools (macOS `14.0+` (Sonoma) minimum deployment target (required by `PySide6>=6.12.0` `macosx_14_0` wheels), `universal_build = false` in `pyproject.toml`):
 
 ```bash
 xcode-select --install
@@ -100,15 +100,16 @@ The resulting installers are located in `dist/` (matching version `1.0.1` in `py
 Repolaris includes an automated multi-platform GitHub Actions workflow located at `.github/workflows/build-artifacts.yml` (scoped with `permissions: contents: read`, `QT_QPA_PLATFORM: offscreen`, `PYTHONUTF8: "1"`, and PR-only concurrency cancellation).
 
 ### Workflow Triggers
-* **Push to `main` & Pull Requests**: Runs the `lint`, `test`, and `uv-test` verification jobs across the full **225-test** pytest suite.
+* **Push to `main` & Pull Requests**: Runs the `lint`, `test`, `uv-test`, and `security-audit` verification jobs across the full **229-test** pytest suite.
 * **Release Tags (`v*`)**: Validates that the tag matches `project.version`, `tool.briefcase.version`, and `repolaris.__version__`, runs all CI checks, and builds cross-platform installers in `briefcase-release`.
 * **Manual Dispatch (`workflow_dispatch`)**: Runs CI on demand; pass the boolean input `build_installers: true` (defaults to `false`) to also execute `briefcase-release`.
 
 ### Pipeline Jobs
-1. **`lint` Job (`ubuntu-24.04`, Python `3.14`)**: Verifies tag-to-version parity on `v*` tags, syncs dev lint tooling via `uv sync --frozen --no-install-project --only-group dev`, and runs `uv run ruff check src tests`.
-2. **`test` Job (`ubuntu-24.04`, Python `3.12`)**: Installs headless Qt runtime libraries (`libgl1`, `libegl1`, `libxkbcommon-x11-0`, `libdbus-1-3`), installs `pip install -e ".[dev,gui,wfdb]"`, and runs `pytest -v` across all 225 tests.
-3. **`uv-test` Job (`ubuntu-24.04`, matrix `3.12`, `3.13`, `3.14`, and experimental `3.15` with `continue-on-error: true`)**: Uses `astral-sh/setup-uv@v5` with `UV_PYTHON` set per matrix leg and per-version `cache-suffix`, runs `uv sync --frozen --all-extras --dev`, and executes `uv run pytest -v`.
-4. **`briefcase-release` Job (`windows-2022`, `ubuntu-24.04`, `macos-15`)**: Gated on `needs: [lint, test, uv-test]` and `refs/tags/v*` (or `workflow_dispatch` with `build_installers: true`). Installs `briefcase==0.4.7`, runs Linux builds inside a clean system Python 3.12 venv, copies `LICENSE.rtf` into the Windows WiX `*.wxs` directory, passes `--adhoc-sign` on macOS only, and uploads `repolaris-distribution-<matrix.os>` artifacts (`if-no-files-found: error`, 30-day retention).
+1. **`lint` Job (`ubuntu-24.04`, Python `3.14`)**: Verifies tag-to-version parity on `v*` tags, syncs dev lint tooling via `uv sync --locked --no-install-project --only-group dev`, and runs `uv run ruff check src tests`.
+2. **`test` Job (`ubuntu-24.04`, Python `3.12`)**: Installs headless Qt runtime libraries (`libgl1`, `libegl1`, `libxkbcommon-x11-0`, `libdbus-1-3`), installs `pip install -e ".[dev,gui,wfdb]"`, and runs `pytest -v` across all 229 tests.
+3. **`uv-test` Job (`ubuntu-24.04`, matrix `3.12`, `3.13`, `3.14`, and experimental `3.15` with `continue-on-error: true`)**: Uses `astral-sh/setup-uv@v5` with `UV_PYTHON` set per matrix leg and per-version `cache-suffix`, runs `uv sync --locked --all-extras --dev`, and executes `uv run pytest -v`.
+4. **`security-audit` Job (`ubuntu-24.04`, Python `3.12`)**: Exports locked dependencies via `uv export --locked --no-hashes --all-extras --all-groups --no-emit-project` and runs `uvx pip-audit -r ... --no-deps` to block releases on known CVEs.
+5. **`briefcase-release` Job (`windows-2022`, `ubuntu-24.04`, `macos-15`)**: Gated on `needs: [lint, test, uv-test, security-audit]` and `refs/tags/v*` (or `workflow_dispatch` with `build_installers: true`). Installs `briefcase==0.4.7`, runs Linux builds inside a clean system Python 3.12 venv, copies `LICENSE.rtf` into the Windows WiX `*.wxs` directory, passes `--adhoc-sign` on macOS only, and uploads `repolaris-distribution-<matrix.os>` artifacts (`if-no-files-found: error`, 30-day retention).
 
 ---
 

@@ -1696,6 +1696,11 @@ class MainWindow(QMainWindow):
         self.menu_help.addAction(self.action_wiki)
         self.action_help = self.action_wiki  # Compatibility alias
 
+        # Report a Bug (GitHub)
+        self.action_report_bug = QAction(tr("menu_report_bug"), self)
+        self.action_report_bug.triggered.connect(self._report_bug_on_github)
+        self.menu_help.addAction(self.action_report_bug)
+
         # License
         self.action_license = QAction(tr("menu_license"), self)
         self.action_license.triggered.connect(self._show_license_dialog)
@@ -2889,6 +2894,8 @@ class MainWindow(QMainWindow):
 
             self.menu_help.setTitle(tr("menu_help"))
             self.action_wiki.setText(tr("menu_wiki"))
+            if hasattr(self, "action_report_bug"):
+                self.action_report_bug.setText(tr("menu_report_bug"))
             self.action_license.setText(tr("menu_license"))
             self.action_about.setText(tr("menu_about"))
 
@@ -4634,6 +4641,15 @@ class MainWindow(QMainWindow):
             initial_msg=tr("status_exporting"),
         )
 
+    def _report_bug_on_github(self) -> None:
+        """Open a pre-filled PHI-free GitHub New Issue page in the user's browser."""
+        from repolaris.utils.crash_reporting import build_diagnostics_report, build_github_issue_url
+
+        title, body = build_diagnostics_report()
+        url = build_github_issue_url(title, body)
+        if HAS_GUI:
+            QDesktopServices.openUrl(QUrl(url))
+
     def closeEvent(self, event: Any) -> None:
         """Safely clean up any active or retired background worker threads before window destruction."""
         self._is_closing = True
@@ -4650,14 +4666,130 @@ class MainWindow(QMainWindow):
             super().closeEvent(event)
 
 
+_CRASH_DIALOG_ACTIVE: bool = False
+_NATIVE_CRASH_LOG_HANDLE: Any | None = None
+
+
+def show_crash_dialog(
+    title: str,
+    body: str,
+    *,
+    previous_crash: bool = False,
+    parent: Any = None,
+) -> None:
+    """Display a PHI-safe crash dialog with Copy Diagnostics and Report on GitHub actions."""
+    global _CRASH_DIALOG_ACTIVE
+    if not HAS_GUI or _CRASH_DIALOG_ACTIVE:
+        return
+    _CRASH_DIALOG_ACTIVE = True
+    try:
+        from PySide6.QtWidgets import QTextEdit
+        from repolaris.utils.crash_reporting import build_github_issue_url
+
+        dlg = QDialog(parent)
+        dlg.setWindowTitle(tr("crash_prev_dialog_title" if previous_crash else "crash_dialog_title"))
+        dlg.setMinimumSize(620, 420)
+        layout = QVBoxLayout(dlg)
+
+        header = QLabel(tr("crash_prev_dialog_header" if previous_crash else "crash_dialog_header"))
+        header.setWordWrap(True)
+        layout.addWidget(header)
+
+        privacy_lbl = QLabel(tr("crash_dialog_privacy_note"))
+        privacy_lbl.setWordWrap(True)
+        privacy_lbl.setStyleSheet("color: #64748b; font-size: 11px;")
+        layout.addWidget(privacy_lbl)
+
+        details = QTextEdit()
+        details.setReadOnly(True)
+        details.setPlainText(body)
+        layout.addWidget(details)
+
+        btn_row = QHBoxLayout()
+        btn_copy = QPushButton(tr("crash_btn_copy"))
+        btn_report = QPushButton(tr("crash_btn_report_github"))
+        btn_close = QPushButton(tr("crash_btn_close"))
+
+        def _on_copy() -> None:
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(body)
+            btn_copy.setText(tr("crash_btn_copied"))
+
+        def _on_report() -> None:
+            url = build_github_issue_url(title, body)
+            QDesktopServices.openUrl(QUrl(url))
+
+        btn_copy.clicked.connect(_on_copy)
+        btn_report.clicked.connect(_on_report)
+        btn_close.clicked.connect(dlg.accept)
+
+        btn_row.addWidget(btn_copy)
+        btn_row.addWidget(btn_report)
+        btn_row.addStretch()
+        btn_row.addWidget(btn_close)
+        layout.addLayout(btn_row)
+        dlg.exec()
+    finally:
+        _CRASH_DIALOG_ACTIVE = False
+
+
+def install_gui_crash_handlers(parent: Any = None) -> Any | None:
+    """Install sys.excepthook, threading.excepthook, and faulthandler for GUI crash prompts."""
+    global _NATIVE_CRASH_LOG_HANDLE
+    import threading
+    from PySide6.QtCore import QTimer
+    from repolaris.utils.crash_reporting import (
+        build_diagnostics_report,
+        enable_native_crash_handler,
+        is_keyboard_interrupt,
+    )
+
+    prev_sys_hook = sys.excepthook
+    prev_thread_hook = getattr(threading, "excepthook", None)
+
+    def _handle_exception(exc_type: type[BaseException], exc_value: BaseException, exc_tb: Any) -> None:
+        if is_keyboard_interrupt(exc_type):
+            prev_sys_hook(exc_type, exc_value, exc_tb)
+            return
+        title, body = build_diagnostics_report(exc_type, exc_value, exc_tb)
+        prev_sys_hook(exc_type, exc_value, exc_tb)
+        if HAS_GUI and QApplication.instance() is not None:
+            show_crash_dialog(title, body, parent=parent)
+
+    def _handle_thread_exception(args: Any) -> None:
+        if is_keyboard_interrupt(args.exc_type):
+            if prev_thread_hook is not None:
+                prev_thread_hook(args)
+            return
+        title, body = build_diagnostics_report(args.exc_type, args.exc_value, args.exc_traceback)
+        if prev_thread_hook is not None:
+            prev_thread_hook(args)
+        if HAS_GUI and QApplication.instance() is not None:
+            QTimer.singleShot(0, lambda: show_crash_dialog(title, body, parent=parent))
+
+    sys.excepthook = _handle_exception
+    threading.excepthook = _handle_thread_exception
+    _NATIVE_CRASH_LOG_HANDLE = enable_native_crash_handler()
+    return _NATIVE_CRASH_LOG_HANDLE
+
+
 def main() -> None:
     """Entrypoint for the PyQtGraph GUI application."""
     if not HAS_GUI:
         print("GUI dependencies not installed. Run: pip install 'repolaris[gui]'")
         sys.exit(1)
+    from PySide6.QtCore import QTimer
+    from repolaris.utils.crash_reporting import build_diagnostics_report, consume_previous_crash_log
+
+    prev_crash = consume_previous_crash_log()
     app = QApplication(sys.argv)
     window = MainWindow()
+    install_gui_crash_handlers(parent=window)
     window.show()
+    if prev_crash:
+        title, body = build_diagnostics_report(native_dump=prev_crash)
+        QTimer.singleShot(250, lambda: show_crash_dialog(title, body, previous_crash=True, parent=window))
     sys.exit(app.exec())
 
 

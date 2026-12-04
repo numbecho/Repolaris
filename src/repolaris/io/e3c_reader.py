@@ -15,6 +15,28 @@ from typing import Any
 
 import numpy as np
 
+MAX_E3C_ECG_BYTES = 2 * 1024**3
+MAX_E3C_QRS_BYTES = 50 * 1024 * 1024
+_E3C_READ_CHUNK_BYTES = 1024 * 1024
+
+
+def _read_zip_member_bounded(zf: zipfile.ZipFile, member_name: str, max_bytes: int) -> bytes:
+    """Reads a ZIP member in chunks up to `max_bytes` (inclusive), blocking forged-header ZIP bombs."""
+    chunks: list[bytes] = []
+    total = 0
+    with zf.open(member_name, "r") as stream:
+        while True:
+            chunk = stream.read(min(_E3C_READ_CHUNK_BYTES, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(
+                    f"Security Alert: Decompressed Excorde 3C stream '{member_name}' exceeds {max_bytes} B ceiling."
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
 
 def read_e3c(
     filepath: str | os.PathLike[str],
@@ -68,20 +90,22 @@ def read_e3c(
             if not ecg_name:
                 raise ValueError(f"No current.ECG data stream found inside {filepath}")
 
-            # Mitigate decompression bombs by checking uncompressed file size
+            # Mitigate decompression bombs: check header AND enforce chunked bounded decompression
             ecg_info = zf.getinfo(ecg_name)
-            if ecg_info.file_size == 0:
-                raise ValueError(f"Corrupt Excorde 3C archive: Data stream '{ecg_name}' contains 0 bytes.")
-            if ecg_info.file_size > 2 * 1024**3:
-                raise ValueError(f"Security Alert: Decompressed Excorde 3C stream ({ecg_info.file_size / 1e6:.1f} MB) exceeds 2 GB ceiling.")
+            if ecg_info.file_size > MAX_E3C_ECG_BYTES:
+                raise ValueError(
+                    f"Security Alert: Decompressed Excorde 3C stream ({ecg_info.file_size / 1e6:.1f} MB) exceeds 2 GB ceiling."
+                )
 
             if qrs_name:
                 qrs_info = zf.getinfo(qrs_name)
-                if qrs_info.file_size > 50 * 1024 * 1024:
+                if qrs_info.file_size > MAX_E3C_QRS_BYTES:
                     raise ValueError("Security Alert: QRS annotation stream exceeds 50 MB ceiling.")
 
-            ecg_bytes = zf.read(ecg_name)
-            qrs_bytes = zf.read(qrs_name) if qrs_name else b""
+            ecg_bytes = _read_zip_member_bounded(zf, ecg_name, MAX_E3C_ECG_BYTES)
+            if len(ecg_bytes) == 0:
+                raise ValueError(f"Corrupt Excorde 3C archive: Data stream '{ecg_name}' contains 0 bytes.")
+            qrs_bytes = _read_zip_member_bounded(zf, qrs_name, MAX_E3C_QRS_BYTES) if qrs_name else b""
     except zipfile.BadZipFile as exc:
         raise ValueError(f"Corrupted or invalid Excorde 3C archive: {filepath}") from exc
 

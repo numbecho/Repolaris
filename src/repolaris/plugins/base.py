@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import stat
 import struct
 from pathlib import Path
 from typing import Any
@@ -214,19 +215,36 @@ def save_weights_cbor(path: str | Path, payload: dict[str, Any]) -> Path:
     return target
 
 
+MAX_WEIGHTS_BYTES = 20 * 1024 * 1024
+
+
 def load_weights_file(path: str | Path) -> dict[str, Any]:
-    """Loads a weight dictionary from a `.cbor` or `.json` file."""
+    """Loads a weight dictionary from a `.cbor` or `.json` file with regular-file and 20 MB bounds."""
     target = Path(path)
-    raw = target.read_bytes()
-    if target.suffix.lower() == ".json":
+    suffix = target.suffix.lower()
+    if suffix not in {".cbor", ".json"}:
+        raise ValueError(f"Unsupported weights file extension '{target.suffix}'; expected '.cbor' or '.json'.")
+    open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(target, open_flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Security Alert: Weights path '{target}' is not a regular file.")
+        if st.st_size > MAX_WEIGHTS_BYTES:
+            raise ValueError(
+                f"Security Alert: Weights file '{target}' ({st.st_size} B) exceeds {MAX_WEIGHTS_BYTES} B ceiling."
+            )
+    except Exception:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as fh:
+        raw = fh.read(MAX_WEIGHTS_BYTES + 1)
+    if len(raw) > MAX_WEIGHTS_BYTES:
+        raise ValueError(f"Security Alert: Weights file '{target}' exceeds {MAX_WEIGHTS_BYTES} B ceiling.")
+    if suffix == ".json":
         data = json.loads(raw.decode("utf-8"))
-    elif target.suffix.lower() == ".cbor":
-        data = cbor_loads(raw)
     else:
-        try:
-            data = cbor_loads(raw)
-        except Exception:
-            data = json.loads(raw.decode("utf-8"))
+        data = cbor_loads(raw)
     if not isinstance(data, dict):
         raise ValueError(f"Weight payload in {target} must decode to a mapping.")
     return data

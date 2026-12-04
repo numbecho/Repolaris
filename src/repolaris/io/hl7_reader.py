@@ -18,11 +18,70 @@ from __future__ import annotations
 
 import contextlib
 import os
+import stat
 import xml.etree.ElementTree as ET
+from xml.parsers import expat as xml_expat
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+
+def _reject_xml_dtd(*_args: object, **_kwargs: object) -> None:
+    raise ValueError("Security Alert: XML DTD/entity declarations are forbidden in HL7 aECG files.")
+
+
+MAX_HL7_XML_BYTES = 250 * 1024 * 1024
+
+
+def _safe_parse_xml(source: str | Path, max_bytes: int = MAX_HL7_XML_BYTES) -> ET.ElementTree:
+    """Parses XML using stdlib Expat + TreeBuilder with DTD/entity declarations disabled and bounded reads."""
+    builder = ET.TreeBuilder()
+    parser = xml_expat.ParserCreate(namespace_separator="}")
+
+    def _fix_ns(name: str) -> str:
+        return "{" + name if "}" in name else name
+
+    def _start(tag: str, attrs: dict[str, str]) -> None:
+        builder.start(_fix_ns(tag), {_fix_ns(k): v for k, v in attrs.items()})
+
+    def _end(tag: str) -> None:
+        builder.end(_fix_ns(tag))
+
+    parser.StartElementHandler = _start
+    parser.EndElementHandler = _end
+    parser.CharacterDataHandler = builder.data
+    parser.StartDoctypeDeclHandler = _reject_xml_dtd
+    parser.EntityDeclHandler = _reject_xml_dtd
+    parser.UnparsedEntityDeclHandler = _reject_xml_dtd
+    parser.ExternalEntityRefHandler = _reject_xml_dtd
+
+    open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(source, open_flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Security Alert: HL7 aECG path '{source}' is not a regular file.")
+        if st.st_size > max_bytes:
+            raise ValueError(f"Security Alert: HL7 aECG file ({st.st_size} B) exceeds the 250 MB safety ceiling.")
+    except Exception:
+        os.close(fd)
+        raise
+
+    total = 0
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            while True:
+                chunk = fh.read(min(65536, max_bytes - total + 1))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"Security Alert: HL7 aECG stream exceeds {max_bytes} B safety ceiling.")
+                parser.Parse(chunk, False)
+            parser.Parse(b"", True)
+    except xml_expat.ExpatError as exc:
+        raise ValueError(f"Malformed HL7 aECG XML in '{source}': {exc}") from exc
+    return ET.ElementTree(builder.close())
 
 
 # Standard HL7 / IEEE 11073-10102 MDC_ECG Lead Code Mapping
@@ -87,14 +146,7 @@ def read_hl7_aecg(filepath: str | Path | os.PathLike[str]) -> HL7Record:
         ValueError: If the file exceeds safety limits or contains malformed XML/sequences.
     """
     path = Path(filepath)
-    if not path.is_file():
-        raise FileNotFoundError(f"HL7 aECG file not found: {path}")
-
-    file_size = path.stat().st_size
-    if file_size > 250 * 1024 * 1024:
-        raise ValueError(f"Security Alert: HL7 aECG file ({file_size} B) exceeds the 250 MB safety ceiling.")
-
-    tree = ET.parse(str(path))
+    tree = _safe_parse_xml(path)
     root = tree.getroot()
 
     def strip_ns(tag: str) -> str:

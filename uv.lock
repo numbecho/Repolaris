@@ -2434,8 +2434,10 @@ dev = [
     { name = "ruff" },
 ]
 gui = [
+    { name = "pydicom" },
     { name = "pyqtgraph" },
     { name = "pyside6" },
+    { name = "wfdb" },
 ]
 packaging = [
     { name = "briefcase" },
@@ -2461,12 +2463,14 @@ requires-dist = [
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.9" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "pandas", specifier = ">=2.0" },
-    { name = "pydicom", marker = "extra == 'wfdb'", specifier = ">=2.4" },
+    { name = "pydicom", marker = "extra == 'gui'", specifier = ">=3.0.2" },
+    { name = "pydicom", marker = "extra == 'wfdb'", specifier = ">=3.0.2" },
     { name = "pyqtgraph", marker = "extra == 'gui'", specifier = ">=0.13" },
-    { name = "pyside6", marker = "extra == 'gui'", specifier = ">=6.7" },
+    { name = "pyside6", marker = "extra == 'gui'", specifier = ">=6.12.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "scipy", specifier = ">=1.10" },
+    { name = "wfdb", marker = "extra == 'gui'", specifier = ">=4.1" },
     { name = "wfdb", marker = "extra == 'wfdb'", specifier = ">=4.1" },
     { name = "zstandard", marker = "python_full_version < '3.14'", specifier = ">=0.22" },
     { name = "zstandard", marker = "python_full_version < '3.14' and extra == 'packaging'", specifier = ">=0.22" },

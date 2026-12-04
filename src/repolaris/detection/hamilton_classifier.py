@@ -483,12 +483,13 @@ class HamiltonBeatClassifier:
                             or non_flat < self.sqi_non_flat_min
                         )
                         if sqi_veto:
-                            b_class = BeatClass.NORMAL
-                            confidence = 0.80
-                            rationale = (
-                                f"Hamilton + SQI Veto: Artifact blocked PVC seeding "
-                                f"(hf={hf_emg:.2f}, step={b_step:.2f}, non_flat={non_flat:.2f})"
-                            )
+                            if b_class == BeatClass.PVC:
+                                b_class = BeatClass.NORMAL
+                                confidence = 0.80
+                                rationale = (
+                                    f"Hamilton + SQI Veto: Artifact blocked PVC seeding "
+                                    f"(hf={hf_emg:.2f}, step={b_step:.2f}, non_flat={non_flat:.2f})"
+                                )
                         else:
                             dom_area = dom_tmpl.mean_signed_area if dom_tmpl is not None else 0.0
                             dom_p2p = dom_tmpl.mean_amplitude_mv if dom_tmpl is not None else 1.0

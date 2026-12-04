@@ -10,11 +10,11 @@ All source code resides in `src/repolaris/`:
 
 ```
 src/repolaris/
-├── __init__.py               # Package metadata (__version__ = "0.9.9") and public API exports
+├── __init__.py               # Package metadata (__version__ = "1.0.1") and public API exports
 ├── __main__.py               # Module execution entry point (python -m repolaris)
 ├── config.py                 # FilterConfig, DetectionConfig, and top-level ECGConfig dataclasses
 ├── i18n.py                   # Multi-language localization dictionary (en, es, fr, de, pt)
-├── cli.py                    # Command-line interface dispatcher (demo, analyze, export, --stream, --pdf)
+├── cli.py                    # Command-line interface dispatcher (demo, analyze, export, batch, benchmark, --stream, --pdf, --pvc-support)
 ├── plugins/                  # Thread-safe plugin registry, GBDT PVC plugin & trainer
 ├── weights/                  # Packaged CBOR model weights (gbdt_weights.cbor)
 ├── app.py                    # Desktop GUI workstation with conditional channel-sensing logic

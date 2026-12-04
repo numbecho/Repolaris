@@ -103,6 +103,6 @@ This document tracks architectural milestones, clinical electrophysiology module
 - **[IMPLEMENTED] Mutually Exclusive PVC Support Plugin Hook & Default Hamilton Mode (`src/repolaris/plugins/`, `detection/hamilton_classifier.py`)**: Extended `PluginRegistry` with `@register_pvc_support(name)` (thread-safe, fault-isolated, per-recording `reset()` lifecycle, **strictly single-select / mutually exclusive** at runtime via `pvc_support: str = "none"` or `"gbdt"`), backed by a shared `BeatContext` + 2-second local SQI veto inside `HamiltonBeatClassifier`.
 - **[IMPLEMENTED] Compiled Shallow GBDT (`"gbdt"`, `src/repolaris/plugins/gbdt.py`, `src/repolaris/weights/gbdt_weights.cbor`)**: Pure-NumPy shallow gradient-boosted trees calibrated across 5 PhysioNet databases (`mitdb`, `incartdb`, `edb`, `ltafdb`, `sddb`), achieving **96.001% aggregate V-class +P** across 419 records in 7 EC57 databases (experimental `"lda"` and `"vsa"` baselines pruned prior to v1.0.0).
 
-### v1.0.0 — Production LTS Freeze & Multi-Database Validation
+### v1.0.0–v1.0.1 (Current Release) — Production LTS Freeze & Multi-Database Validation
 - **[IMPLEMENTED] Production LTS API Freeze**: Frozen long-term support public API (`StudyAPI`, `AnalysisAPI`, `ExportAPI`, `BatchAPI`, `PluginRegistry`) and v1.0.0 release documentation.
 - **Physician-in-the-Loop Real-World Pilot**: Ongoing clinical workstation review on de-identified patient recordings (`.pecg` audit logs, manual caliper overrides, arrhythmia reclassification, and printable PDF report evaluation).

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "repolaris"
-version = "1.0.0"
+version = "1.0.1"
 description = "Modern Python framework for continuous ECG waveform analysis, ventricular repolarization, and arrhythmia triage"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -50,6 +50,8 @@ dependencies = [
 gui = [
     "PySide6>=6.7",
     "pyqtgraph>=0.13",
+    "wfdb>=4.1",
+    "pydicom>=2.4",
 ]
 wfdb = [
     "wfdb>=4.1",
@@ -155,7 +157,7 @@ check_untyped_defs = true
 [tool.briefcase]
 project_name = "Repolaris"
 bundle = "org.repolaris"
-version = "1.0.0"
+version = "1.0.1"
 url = "https://github.com/numbecho/repolaris"
 author = "Repolaris Contributors"
 author_email = "ssdnam7t@pm.me"
@@ -191,7 +193,15 @@ requires = []
 [tool.briefcase.app.repolaris.linux.system.debian]
 system_requires = [
     "libgl1",
+    "libegl1",
     "libxkbcommon-x11-0",
+    "libdbus-1-3",
+]
+system_runtime_requires = [
+    "libgl1",
+    "libegl1",
+    "libxkbcommon-x11-0",
+    "libdbus-1-3",
 ]
 
 [tool.briefcase.app.repolaris.windows]

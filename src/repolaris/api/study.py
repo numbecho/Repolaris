@@ -33,13 +33,16 @@ class StudyAPI:
         if not os.path.exists(file_path):
             raise FileNotFoundError(f"ECG study file not found: {file_path}")
         signals, fs, _ = load_ecg_dataset(file_path, progress_callback=progress_callback)
+        if not signals:
+            raise ValueError(f"No ECG leads found in study file: {file_path}")
+        lead_names = list(signals.keys())
         if isinstance(lead, int):
-            lead_names = list(signals.keys())
-            idx = min(lead, len(lead_names) - 1)
-            return signals[lead_names[idx]], fs
+            if lead < 0 or lead >= len(lead_names):
+                raise ValueError(f"Lead index {lead} out of range (0..{len(lead_names) - 1}).")
+            return signals[lead_names[lead]], fs
         if lead in signals:
             return signals[lead], fs
-        return next(iter(signals.values())), fs
+        raise ValueError(f"Lead '{lead}' not found in study. Available leads: {', '.join(lead_names)}")
 
     @staticmethod
     def load_study_dataset(

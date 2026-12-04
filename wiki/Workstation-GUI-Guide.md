@@ -55,7 +55,7 @@ The workstation incorporates a native desktop menu bar organized into three dedi
 * **Help:**
   * **Documentation (Wiki)... (`F1`):** Opens `https://github.com/numbecho/repolaris/wiki` and displays the local keyboard shortcuts and help dialog.
   * **License:** Displays the open-source Apache-2.0 software license terms and conditions.
-  * **About Repolaris:** Displays the About dialog featuring brand identity, electrophysiology credits (AHA/ACC/HRS, FDA E14, AAMI EC57), and release metadata (`repolaris` package `1.0.0`).
+  * **About Repolaris:** Displays the About dialog featuring brand identity, electrophysiology credits (AHA/ACC/HRS, FDA E14, AAMI EC57), and release metadata (`repolaris` package `1.0.1`).
 
 ### 3.1 Dynamic Multi-Lead Dropdown & Lead Switching
 * Located in the top toolbar next to the file action buttons.

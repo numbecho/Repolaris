@@ -62,10 +62,10 @@ pip install -e ".[packaging]"
 
 ## 3. Verify Installation
 
-Run the **192-test** automated pytest verification suite to confirm that all signal decoders, QTc formulas, autonomic modules, streaming buffers, plugin hooks, and PDF report generators function properly:
+Run the **225-test** automated pytest verification suite to confirm that all signal decoders, QTc formulas, autonomic modules, streaming buffers, plugin hooks, and PDF report generators function properly:
 
 ```bash
-# Recommended: Full pytest suite (192 tests) + Ruff lint
+# Recommended: Full pytest suite (225 tests) + Ruff lint
 uv run ruff check src tests
 QT_QPA_PLATFORM=offscreen uv run pytest -v
 
@@ -73,7 +73,7 @@ QT_QPA_PLATFORM=offscreen uv run pytest -v
 QT_QPA_PLATFORM=offscreen pytest -v
 ```
 
-*(Note: `python3 -m unittest discover tests` executes only the 137 `unittest.TestCase` methods and skips 55 pytest-native tests; always prefer `pytest` for full verification.)*
+*(Note: `python3 -m unittest discover tests` executes only the 137 `unittest.TestCase` methods and skips 88 pytest-native tests; always prefer `pytest` for full verification.)*
 
 ---
 

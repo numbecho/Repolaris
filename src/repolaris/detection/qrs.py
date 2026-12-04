@@ -180,7 +180,7 @@ def _apply_adaptive_threshold_and_t_guard(
     r_amp_buf: deque[float] = deque(maxlen=8)
     refractory_rejected = 0
     t_wave_rejected = 0
-    seen_soft_rejected: set[int] = set()
+    seen_soft_rejected: set[int] | None = set() if diagnostics_out is not None else None
     soft_skip_streak = 0
     split_guard_samples = max(hard_ref_samples, int(round(0.240 * fs)))
     init_silence_samples = int(round(4.0 * fs))
@@ -287,12 +287,12 @@ def _apply_adaptive_threshold_and_t_guard(
 
             rej = _classify_soft_rejection(cp, cand_slope, cand_amp, soft_zone_end, ref_r_slope, ref_r_amp)
             if rej == "split":
-                if cp not in seen_soft_rejected:
+                if seen_soft_rejected is not None and cp not in seen_soft_rejected:
                     seen_soft_rejected.add(cp)
                     refractory_rejected += 1
                 continue
             if rej == "t_wave":
-                if cp not in seen_soft_rejected:
+                if seen_soft_rejected is not None and cp not in seen_soft_rejected:
                     seen_soft_rejected.add(cp)
                     t_wave_rejected += 1
                 noise_peaks_buf.append(val)
@@ -350,12 +350,12 @@ def _apply_adaptive_threshold_and_t_guard(
                         sl_j = float(np.max(abs_diff[max(0, cand_j - rad40) : min(n_samples, cand_j + rad40 + 1)]))
                         rej_j = _classify_soft_rejection(cand_j, sl_j, amp_j, soft_zone_end, ref_r_slope, ref_r_amp)
                         if rej_j == "split":
-                            if cand_j not in seen_soft_rejected:
+                            if seen_soft_rejected is not None and cand_j not in seen_soft_rejected:
                                 seen_soft_rejected.add(cand_j)
                                 refractory_rejected += 1
                             continue
                         if rej_j == "t_wave":
-                            if cand_j not in seen_soft_rejected:
+                            if seen_soft_rejected is not None and cand_j not in seen_soft_rejected:
                                 seen_soft_rejected.add(cand_j)
                                 t_wave_rejected += 1
                             continue
@@ -409,12 +409,12 @@ def _apply_adaptive_threshold_and_t_guard(
                                 cand_j, sl_j, amp_j, soft_zone_end, ref_r_slope, ref_r_amp
                             )
                             if rej_j == "split":
-                                if cand_j not in seen_soft_rejected:
+                                if seen_soft_rejected is not None and cand_j not in seen_soft_rejected:
                                     seen_soft_rejected.add(cand_j)
                                     refractory_rejected += 1
                                 continue
                             if rej_j == "t_wave":
-                                if cand_j not in seen_soft_rejected:
+                                if seen_soft_rejected is not None and cand_j not in seen_soft_rejected:
                                     seen_soft_rejected.add(cand_j)
                                     t_wave_rejected += 1
                                 continue

@@ -55,10 +55,13 @@ jobs:
           init_text = Path("src/repolaris/__init__.py").read_text(encoding="utf-8")
           m = re.search(r'^__version__\s*=\s*"([^"]+)"', init_text, re.MULTILINE)
           init_ver = m.group(1) if m else None
-          if not (proj_ver == briefcase_ver == init_ver == tag_version):
+          lock_text = Path("uv.lock").read_text(encoding="utf-8")
+          ml = re.search(r'name\s*=\s*"repolaris"\nversion\s*=\s*"([^"]+)"', lock_text)
+          lock_ver = ml.group(1) if ml else None
+          if not (proj_ver == briefcase_ver == init_ver == lock_ver == tag_version):
               sys.exit(
                   f"Version mismatch: tag={tag_version}, project.version={proj_ver}, "
-                  f"tool.briefcase.version={briefcase_ver}, __version__={init_ver}"
+                  f"tool.briefcase.version={briefcase_ver}, __version__={init_ver}, uv.lock={lock_ver}"
               )
           print(f"Verified release tag matches project versions: {tag_version}")
           EOF
@@ -72,7 +75,7 @@ jobs:
           cache-suffix: "lint-py314"
 
       - name: Sync Dev Lint Environment
-        run: uv sync --frozen --no-install-project --only-group dev
+        run: uv sync --locked --no-install-project --only-group dev
 
       - name: Lint with Ruff
         run: uv run ruff check src tests
@@ -140,7 +143,7 @@ jobs:
           cache-suffix: "py${{ matrix.python-version }}"
 
       - name: Sync Locked Environment
-        run: uv sync --frozen --all-extras --dev
+        run: uv sync --locked --all-extras --dev
 
       - name: Run Pytest Suite via uv
         run: |
@@ -197,13 +200,8 @@ jobs:
 
       - name: Briefcase Create & Build
         run: |
-          if [ "${RUNNER_OS}" = "Linux" ]; then
-            briefcase create --no-input
-            briefcase build --no-input
-          else
-            briefcase create --no-input
-            briefcase build --no-input
-          fi
+          briefcase create --no-input
+          briefcase build --no-input
 
       - name: Copy Windows WiX License
         if: runner.os == 'Windows'
@@ -226,8 +224,6 @@ jobs:
         run: |
           if [ "${RUNNER_OS}" = "macOS" ]; then
             briefcase package --no-input --adhoc-sign
-          elif [ "${RUNNER_OS}" = "Linux" ]; then
-            briefcase package --no-input
           else
             briefcase package --no-input
           fi

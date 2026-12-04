@@ -54,8 +54,7 @@ def evaluate_beat_t_morphology(
         Dictionary with `asymmetry_ratio`, `asymmetry_index`, `symmetry_score`,
         `flatness_score`, `is_notched`, `is_biphasic`, `notch_score`, and `t_amplitude_mv`.
     """
-    signal_arr = np.asarray(signal, dtype=np.float64)
-    n_sig = len(signal_arr)
+    n_sig = len(signal)
     j_idx = int(np.clip(j_point_sample, 0, max(0, n_sig - 1)))
     te_idx = int(np.clip(t_end_sample, j_idx + 1, max(1, n_sig - 1)))
     tp_idx = int(np.clip(t_peak_sample, j_idx + 1, max(j_idx + 1, te_idx - 1)))
@@ -75,16 +74,16 @@ def evaluate_beat_t_morphology(
     # Reference baseline from post-T segment (or terminal T-end samples)
     post_end = min(n_sig, te_idx + max(3, int(round(0.040 * fs))))
     if post_end > te_idx:
-        post_seg = signal_arr[te_idx:post_end]
+        post_seg = np.asarray(signal[te_idx:post_end], dtype=np.float64)
         iso_level = (
             float(statistics.median(post_seg.tolist()))
             if bool(np.all(np.isfinite(post_seg)))
             else float(np.median(post_seg))
         )
     else:
-        iso_level = float(signal_arr[te_idx])
+        iso_level = float(signal[te_idx])
 
-    t_seg = signal_arr[j_idx : te_idx + 1] - iso_level
+    t_seg = np.asarray(signal[j_idx : te_idx + 1], dtype=np.float64) - iso_level
     tp_rel = int(np.clip(tp_idx - j_idx, 1, max(1, len(t_seg) - 2)))
 
     asc_seg = np.abs(t_seg[: tp_rel + 1])

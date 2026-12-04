@@ -11,6 +11,7 @@ hourly trends, and autonomic risk triage.
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -355,7 +356,7 @@ class AnalysisAPI:
 
     @staticmethod
     def analyze_stream(
-        signal_or_path: np.ndarray | str,
+        signal_or_path: np.ndarray | str | Path,
         fs: float = 500.0,
         lead: str | int = "auto",
         chunk_duration_sec: float = 300.0,

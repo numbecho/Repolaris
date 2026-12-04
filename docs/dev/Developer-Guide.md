@@ -70,7 +70,9 @@ pyside6-uic src/repolaris/resources/app.ui -o src/repolaris/resources/ui_app.py
 
 ---
 
-## 4. Plugin Architecture (`src/repolaris/plugins/`)
+## 4. Plugin Architecture (`src/repolaris/plugins/` & `src/repolaris/weights/`)
+
+Built-in Stage 2 PVC support (`"gbdt"`) is implemented in `src/repolaris/plugins/gbdt.py`, registered via `src/repolaris/plugins/registry.py`, trained via `src/repolaris/plugins/trainer.py`, benchmarked via `benchmarks/compare_gbdt_unseen.py`, and backed by `src/repolaris/weights/gbdt_weights.cbor`.
 
 Repolaris exposes a thread-safe `PluginRegistry` (`GLOBAL_PLUGIN_REGISTRY`) with four decorator extension points:
 
@@ -94,17 +96,17 @@ All new code must include static type annotations:
 
 ## 6. Automated Testing
 
-All pull requests must pass the complete **192-test** pytest verification suite and Ruff checks:
+All pull requests must pass the complete **225-test** pytest verification suite and Ruff checks:
 
 ```bash
-# Recommended: Full pytest suite (192 tests, headless-safe)
+# Recommended: Full pytest suite (225 tests, headless-safe)
 QT_QPA_PLATFORM=offscreen uv run pytest -v
 
 # Run dedicated uv & ruff tooling verification suite
 QT_QPA_PLATFORM=offscreen uv run pytest tests/test_tooling_uv_ruff.py -v
 ```
 
-*(Note: `python3 -m unittest discover tests` only executes the 137 `unittest.TestCase` methods and skips 55 pytest-native tests.)*
+*(Note: `python3 -m unittest discover tests` only executes the 137 `unittest.TestCase` methods and skips 88 pytest-native tests.)*
 
 ### Adding New Test Cases
 Place unit tests in `tests/test_*.py`. Use synthetic ECG generators (`repolaris.utils.signal.generate_synthetic_ecg` or `StudyAPI.generate_demo_study`) to create reproducible test fixtures with known heart rates and QT durations.

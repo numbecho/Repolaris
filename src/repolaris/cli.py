@@ -18,7 +18,12 @@ def print_cli_progress(fraction: float, message: str) -> None:
     bar_len = 24
     filled = int(bar_len * clamped)
     bar = "█" * filled + "░" * (bar_len - filled)
-    sys.stdout.write(f"\r[{bar}] {percent:3d}% — {message:<48}")
+    line = f"\r[{bar}] {percent:3d}% — {message:<48}"
+    try:
+        sys.stdout.write(line)
+    except UnicodeEncodeError:
+        ascii_bar = "#" * filled + "-" * (bar_len - filled)
+        sys.stdout.write(f"\r[{ascii_bar}] {percent:3d}% - {message:<48}".encode("ascii", "replace").decode("ascii"))
     sys.stdout.flush()
     if fraction >= 1.0:
         sys.stdout.write("\n")
@@ -120,12 +125,36 @@ def _run_demo(args: argparse.Namespace) -> dict[str, Any]:
     return results
 
 
+def _parse_lead_arg(raw_lead: Any) -> str | int:
+    s = str(raw_lead).strip()
+    if s.startswith("-") and s[1:].isdigit():
+        raise ValueError(f"Lead index must be non-negative, got {s}")
+    return int(s) if s.isdigit() else s
+
+
+def _resolve_lead_signal(signals_dict: dict[str, np.ndarray], lead_param: str | int) -> tuple[str, np.ndarray]:
+    if not signals_dict:
+        raise ValueError("No ECG leads found in study file.")
+    lead_keys = list(signals_dict.keys())
+    if isinstance(lead_param, int):
+        if lead_param < 0 or lead_param >= len(lead_keys):
+            raise ValueError(f"Lead index {lead_param} out of range (0..{len(lead_keys) - 1}).")
+        name = lead_keys[lead_param]
+        return name, signals_dict[name]
+    if lead_param in signals_dict:
+        return lead_param, signals_dict[lead_param]
+    raise ValueError(f"Lead '{lead_param}' not found. Available leads: {', '.join(lead_keys)}")
+
+
 def _run_analyze(args: argparse.Namespace) -> dict[str, Any]:
     """Executes file-based or streamed ECG analysis and optional exports."""
+    if args.stream and args.export:
+        raise ValueError("Cannot combine --stream with --export (.pecg requires full waveform); use 'repolaris export' instead.")
     print(f"Loading {args.file}...")
-    lead_param: str | int = int(args.lead) if str(args.lead).isdigit() else str(args.lead)
+    lead_param = _parse_lead_arg(args.lead)
 
     meta: dict[str, Any] = {}
+    resolved_lead_name = str(args.lead)
     if args.stream:
         fs_init = float(args.fs) if args.fs is not None else 500.0
         print("Executing chunked streaming Holter pipeline...")
@@ -136,27 +165,26 @@ def _run_analyze(args: argparse.Namespace) -> dict[str, Any]:
             progress_callback=print_cli_progress,
             pvc_support=getattr(args, "pvc_support", "none"),
         )
-        fs = float(args.fs) if args.fs is not None else float(results.get("fs", fs_init))
+        fs = float(results.get("fs", fs_init))
         meta = dict(results.get("metadata") or {})
         sig = results.get("clean_signal")
+        lead_names_meta = meta.get("lead_names")
+        if isinstance(lead_param, int) and isinstance(lead_names_meta, list) and 0 <= lead_param < len(lead_names_meta):
+            resolved_lead_name = str(lead_names_meta[lead_param])
     else:
         signals_dict, detected_fs, meta = StudyAPI.load_study_dataset(
             args.file,
             progress_callback=print_cli_progress,
         )
         lead_keys = list(signals_dict.keys())
-        if isinstance(lead_param, int):
-            sig = signals_dict[lead_keys[min(max(0, lead_param), len(lead_keys) - 1)]]
-        elif lead_param in signals_dict:
-            sig = signals_dict[lead_param]
-        else:
-            sig = next(iter(signals_dict.values()))
+        resolved_lead_name, sig = _resolve_lead_signal(signals_dict, lead_param)
         fs = float(args.fs) if args.fs is not None else float(detected_fs)
         multi_sigs = signals_dict if len(signals_dict) >= 2 else None
         print("Executing diagnostic analysis pipeline...")
         results = AnalysisAPI.analyze_signal(
             sig,
             fs=fs,
+            metadata=meta,
             progress_callback=print_cli_progress,
             multi_lead_signals=multi_sigs,
             lead_names=lead_keys if multi_sigs is not None else None,
@@ -170,7 +198,7 @@ def _run_analyze(args: argparse.Namespace) -> dict[str, Any]:
             filepath=args.export,
             signals=sig,
             sampling_rate=fs,
-            lead_names=[f"Lead {args.lead}"],
+            lead_names=[resolved_lead_name],
             patient_info=meta,
             annotations={"beats": ann_mgr.to_dict_list()} if ann_mgr else {},
             events=results.get("events", []),
@@ -183,7 +211,7 @@ def _run_analyze(args: argparse.Namespace) -> dict[str, Any]:
             analysis_results=results,
             patient_metadata=meta,
             fs=fs,
-            lead_name=f"Lead {args.lead}",
+            lead_name=resolved_lead_name,
             progress_callback=print_cli_progress,
         )
     return results
@@ -191,10 +219,17 @@ def _run_analyze(args: argparse.Namespace) -> dict[str, Any]:
 
 def _run_export(args: argparse.Namespace) -> None:
     """Converts any clinical ECG file into a compressed .pecg study archive."""
+    from pathlib import Path as _Path
+
+    if _Path(args.file).resolve() == _Path(args.output).resolve():
+        raise ValueError("Output path must differ from input file path.")
     print(f"Loading {args.file} for export packaging...")
     signals, fs, meta = StudyAPI.load_study_dataset(args.file, progress_callback=print_cli_progress)
+    if not signals:
+        raise ValueError(f"No ECG leads decoded from {args.file}.")
     lead_names = list(signals.keys())
-    lead_matrix = np.array([signals[k] for k in lead_names])
+    min_len = min(len(signals[k]) for k in lead_names)
+    lead_matrix = np.vstack([np.asarray(signals[k][:min_len], dtype=np.float32) for k in lead_names])
     print(f"Packaging {len(lead_names)} channels to {args.output}...")
     ExportAPI.export_study_pecg(
         filepath=args.output,
@@ -202,6 +237,8 @@ def _run_export(args: argparse.Namespace) -> None:
         sampling_rate=fs,
         lead_names=lead_names,
         patient_info=meta,
+        annotations=meta.get("annotations") if isinstance(meta.get("annotations"), dict) else None,
+        events=meta.get("events") if isinstance(meta.get("events"), list) else None,
         compression=args.compression,
         progress_callback=print_cli_progress,
     )
@@ -317,7 +354,7 @@ def _print_report(results: dict[str, Any]) -> None:
     print("========================================")
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None) -> int:
     """Entry point for the Repolaris command-line interface."""
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -344,18 +381,29 @@ def main(argv: list[str] | None = None) -> None:
             f"Batch Cohort Summary: {report['succeeded_count']}/{report['total_files']} succeeded "
             f"({report['failed_count']} errors)."
         )
+        return 1 if report["failed_count"] > 0 else 0
     elif args.command == "benchmark":
-        if getattr(args, "input_file", None) and getattr(args, "reference_file", None):
+        has_in = bool(getattr(args, "input_file", None))
+        has_ref = bool(getattr(args, "reference_file", None))
+        if has_in != has_ref:
+            raise ValueError("Both --input and --reference must be provided together for real-record benchmarking.")
+        if has_in and has_ref:
             from pathlib import Path as _Path
             from repolaris.benchmarks.ec57 import evaluate_qrs_and_classification_ec57
             from repolaris.io.ishne_reader import read_ishne_ann
             from repolaris.io.wfdb_reader import read_wfdb_annotations
 
-            sigs, det_fs, _ = StudyAPI.load_study_dataset(args.input_file)
+            sigs, det_fs, b_meta = StudyAPI.load_study_dataset(args.input_file)
             lkeys = list(sigs.keys())
-            lparam = int(args.lead) if str(args.lead).isdigit() else str(args.lead)
-            sig = sigs[lkeys[min(max(0, lparam), len(lkeys) - 1)]] if isinstance(lparam, int) else sigs.get(lparam, sigs[lkeys[0]])
-            res = AnalysisAPI.analyze_signal(sig, fs=det_fs, pvc_support=getattr(args, "pvc_support", "none"))
+            lparam = _parse_lead_arg(args.lead)
+            _, sig = _resolve_lead_signal(sigs, lparam)
+            ana_kwargs: dict[str, Any] = {"pvc_support": getattr(args, "pvc_support", "none")}
+            if b_meta:
+                ana_kwargs["metadata"] = b_meta
+            if len(sigs) >= 2:
+                ana_kwargs["multi_lead_signals"] = sigs
+                ana_kwargs["lead_names"] = lkeys
+            res = AnalysisAPI.analyze_signal(sig, fs=det_fs, **ana_kwargs)
             ref_path = _Path(args.reference_file)
             ref_data = read_ishne_ann(ref_path) if ref_path.suffix.lower() == ".ann" else read_wfdb_annotations(ref_path)
             pred_peaks = [int(b["r_peak_sample"]) for b in res["beats"]]
@@ -376,7 +424,7 @@ def main(argv: list[str] | None = None) -> None:
             v_m = (ev.get("per_class_metrics") or {}).get("V") or {}
             print(f"V-Class (PVC):        Se={v_m.get('sensitivity_pct', 0.0):.2f}% | +P={v_m.get('positive_predictivity_pct', 0.0):.2f}% | V_TP={int(v_m.get('tp', 0))} V_FP={int(v_m.get('fp', 0))} V_FN={int(v_m.get('fn', 0))}")
             print("========================================")
-            return
+            return 0
         cert = AnalysisAPI.run_self_certification(
             fs=args.fs,
             duration_sec=args.duration,
@@ -399,9 +447,12 @@ def main(argv: list[str] | None = None) -> None:
                 f"SD={fid_v['sd_error_ms']:.2f} ms (CSE limit <= {fid_v['cse_tolerance_sd_ms']:.1f} ms)"
             )
         print("========================================")
+        return 0 if (cert["status"] == "PASSED" and cse_b["all_within_cse_limits"]) else 1
     else:
         parser.print_help()
+        return 2
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

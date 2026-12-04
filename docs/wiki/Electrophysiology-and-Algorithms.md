@@ -17,7 +17,7 @@ Before fiducial delineation, `analyze_ecg` / `analyze_ecg_stream` condition each
 ## 1. Waveform Delineation
 
 ### 1.1 R-Peak, Q-Onset, and J-Point Localization
-* **R-Peak Localization (`detect_r_peaks` in `qrs.py`):** Supports default `"adaptive_derivative"` (enhanced Pan-Tompkins with 3-tier per-2s-block amplitude flooring down to `0.035 mV` on clean low-amplitude leads, broadband artifact rejection at `2*thr1` + `6*mad_base`, T-wave slope/amplitude guard `t_wave_slope_ratio=0.50` / `0.55 * ref_r_amp` in `[360, 480] ms`, `1.4 s` silence fallback, and polarity-locked apex refinement) and selectable `"phasor_slope_adaptive"`. On `>= 6`-lead recordings, `pipeline.py` fuses R-peaks via majority consensus across the top-5 SQI-ranked leads.
+* **R-Peak Localization (`detect_r_peaks` in `qrs.py`):** Supports default `"adaptive_derivative"` (enhanced Pan-Tompkins with 3-tier per-2s-block amplitude flooring down to `0.035 mV` on clean low-amplitude leads, broadband artifact rejection at `2*thr1` + `6*mad_base`, T-wave slope/amplitude guard `t_wave_slope_ratio=0.60` / `0.55 * ref_r_amp` in `[360, 480] ms`, `1.4 s` silence fallback, and polarity-locked apex refinement) and selectable `"phasor_slope_adaptive"`. On `>= 6`-lead recordings, `pipeline.py` fuses R-peaks via majority consensus across the top-5 SQI-ranked leads.
 * **Q-Onset & J-Point (`detect_q_onset`, `detect_j_point` in `q_onset.py`):** Clamps `r_peak` to `[0, len(signal) - 1]` up front, searches backward (default `100 ms`) for the Q-wave trough / minimum-gradient baseline inflection, and locates the post-S J-point used by **FDA CiPA sub-intervals** (`compute_cipa_metrics`: $J\text{–}T_{\text{peak}}c = J\text{–}T_{\text{peak}} / RR^{0.58}$, $T_{pe}$, and $T_{pe}/QT$).
 
 ### 1.2 T-End Delineation Modes
@@ -108,9 +108,9 @@ Repolaris fits all **10 biparametric formulations** established by Pueyo et al. 
 To protect clinical automated decisions against motion noise, non-finite glitches, and electrode detachment:
 * **Fail-Closed Input Guards:** Any `NaN`/`Inf` sample in raw or conditioned signal immediately rejects the lead (`verdict="POOR"`, `passed_absolute_gate=False`, `snr_db=-20.0`, `failed_criteria=["non_finite"]`); signals with `< 10` samples or `std <= 1e-6` fail with `failed_criteria=["flatline_or_short"]`. When `fs <= 82.0 Hz`, `snr_db` is clamped to `40.0 dB` (`snr_clamped=True`) and the SNR gate is bypassed.
 * **Stage 1 (Absolute Physiological Gates — Li, Rajagopalan & Clifford, 2014):**
-  * **`EXCELLENT`:** $p\text{SQI} \ge 0.50$, $bas\text{SQI} \ge 0.70$, $\text{non-flat} \ge 0.80$, $k\text{SQI} \ge 3.0$, and $\text{SNR} \ge 10.0\text{ dB}$.
-  * **`ACCEPTABLE`:** $p\text{SQI} \ge 0.30$, $bas\text{SQI} \ge 0.40$, $\text{non-flat} \ge 0.50$, $k\text{SQI} \ge 1.5$, and $\text{SNR} \ge 3.0\text{ dB}$.
-  * **`POOR` (Rejected):** Fails the `ACCEPTABLE` gate. If all leads fail (`quorum_passed=False`), `fallback_lead` prefers non-flatline channels (`non_flat_ratio >= 0.50`) ranked by `snr_db`.
+  * **`EXCELLENT`:** $p\text{SQI} \ge 0.60$, $bas\text{SQI} \ge 0.70$, $\text{non-flat} \ge 0.80$, $k\text{SQI} \ge 3.0$, and $\text{SNR} \ge 10.0\text{ dB}$.
+  * **`ACCEPTABLE`:** $p\text{SQI} \ge 0.30$, $bas\text{SQI} \ge 0.40$, $\text{non-flat} \ge 0.60$, $k\text{SQI} \ge 1.5$, and $\text{SNR} \ge 3.0\text{ dB}$.
+  * **`POOR` (Rejected):** Fails the `ACCEPTABLE` gate. If all leads fail (`quorum_passed=False`), `fallback_lead` prefers non-flatline channels (`non_flat_ratio >= 0.60`) ranked by `snr_db`.
 * **Stage 2 (Six-Index Pairwise Voting & T-Amplitude Switch):** Qualified leads undergo pairwise voting yielding $VI_k \in [-6.0, +6.0]$ (*Suárez-León et al., 2018*). Under `auto_select_lead=True`, if the elected QRS lead has median post-R T-wave peak-to-peak `< 0.05 mV`, `pipeline.py` switches `delineation_lead` to the next passing lead with `>= 0.05 mV` T-wave amplitude (or sets `low_t_amplitude_warning=True`).
 
 ---
@@ -118,7 +118,7 @@ To protect clinical automated decisions against motion noise, non-finite glitche
 ## 7. Multi-Lead QT Dispersion ($QT_d$) (`dispersion.py`)
 
 Quantifies inter-lead spatial heterogeneity in ventricular recovery time:
-* **Channel Quorum & Screening:** Requires $\ge 3$ valid leads for 3–7 lead Holters (or $\ge 8$ valid leads when $\ge 8$ channels are present), screening leads at `min_psqi=0.50`, `min_bassqi=0.70`, `min_snr_db=8.0`, and per-beat `min_t_amp_mv=0.05 mV`.
+* **Channel Quorum & Screening:** Requires $\ge 3$ valid leads for 3–7 lead Holters (or $\ge 8$ valid leads when $\ge 8$ channels are present), screening leads at `min_psqi=0.60`, `min_bassqi=0.70`, `min_snr_db=8.0`, and per-beat `min_t_amp_mv=0.05 mV`.
 * **Master `r_peaks` & Cache Reuse:** Accepts caller-provided `r_peaks` (reused from `analyze_ecg`, filtered to finite indices within `[0, n_samples)`) with `±40 ms` per-lead R-peak snapping, plus precomputed `conditioned_leads` and `lead_voting`.
 * **Metrics & Risk Tiers:** Absolute dispersion $QT_d = \max QT - \min QT$ (`NORMAL < 50 ms`, `BORDERLINE 50–65 ms`, `PATHOLOGICAL > 65 ms`), Fridericia-corrected $QTc_d$, and precordial transmural dispersion $T_{pe,d}$.
 

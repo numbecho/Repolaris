@@ -5,11 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-03 — Performance, Packaging, Pipeline, API/CLI & Virtual GUI Hardening
+
+### Added
+- **Virtual `BeatTableView` (`QTableView` + `QAbstractTableModel`) & GUI Streaming (`app.py`):** Replaced O(N) `QTableWidgetItem` beat population with an O(1) virtual table model supporting sparse overrides and automatic out-of-core streaming (`>= 25 MB`) with PyQtGraph downsampling/clip-to-view.
+- **GUI Stage 2 PVC Support Selector (`app.py`, `i18n.py`):** Exposed `pvc_support` (`none` / `gbdt`) in `SettingsDialog` across all 5 locales.
+
+### Fixed
+- **Detection Performance (`qrs.py`, `t_morphology.py`):** Replaced hot-path NumPy dispatches on small buffers with `statistics.median`/`dot`/`mean`, removed duplicate `_beat_p2p` window reductions, and vectorized T-wave biphasic/notch scans (~22% faster with exact output parity).
+- **Packaging & CI/CD (`__main__.py`, `pyproject.toml`, `uv.lock`, `build-artifacts.yml`):** Routed no-arg `python -m repolaris` / Briefcase launches to the desktop GUI, synced `uv.lock` with `--locked` CI checks, removed unsupported `--no-docker` for `linux system`, and added Debian `system_runtime_requires` plus `wfdb`/`pydicom` Briefcase dependencies.
+- **Pipeline, API, CLI & I/O (`pipeline.py`, `api/`, `cli.py`, `pecg_format.py`, `pdf_report.py`):** Preserved memmap slicing in `_iter_array_chunks`, honored explicit 2D `lead` indices and chunk ST episodes in `analyze_ecg_stream`, added upfront `pvc_support` validation, fixed nested `meta["patient"]` round-tripping, guarded `--stream --export`, added atomic file writes and CLI exit codes, and used dynamic `repolaris.__version__` in PDF/About dialogs.
+- **GUI Stability (`app.py`, `annotations.py`):** Renamed `BackgroundTaskWorker.finished` to `result_ready` with safe `_ORPHAN_THREADS` lifecycle, fixed zero-width caliper `KeyError`, empty/invalid file guards, `_close_study()` cleanup, deep-copied PDF export snapshots, and `fs`-aware override timestamps.
+
 ## [1.0.0] - 2026-12-03 — Stage 2 GBDT PVC Support, Plugin Package & Production Release
 
 ### Added
 - **Compiled Pure-NumPy GBDT Stage 2 PVC Plugin (`src/repolaris/plugins/gbdt.py`, `--pvc-support gbdt`):** Added shallow gradient-boosted tree inference backed by CBOR weights (`src/repolaris/weights/gbdt_weights.cbor`) trained across 5 PhysioNet databases (`mitdb`, `incartdb`, `edb`, `ltafdb`, `sddb`), achieving **96.001% aggregate V-class +P** (`3,409 TP / 142 FP` across 419 evaluated records in 7 AAMI EC57 databases, including `100.0%` V-class +P with `0` FP on unseen `ltdb` and `qtdb`).
-- **Modular Plugin & Weights Packages (`src/repolaris/plugins/`, `src/repolaris/weights/`):** Organized plugin interfaces (`base.py`), thread-safe registry (`registry.py`), offline GBDT trainer (`trainer.py`), and packaged `.cbor` weights under `repolaris.weights`.
+- **Modular Plugin & Weights Packages (`src/repolaris/plugins/`, `src/repolaris/weights/`):** Organized plugin interfaces and thread-safe `PluginRegistry` (`__init__.py`), CBOR/feature helpers (`base.py`), built-in registration (`registry.py`), GBDT inference (`gbdt.py`), and offline GBDT trainer (`trainer.py`), and packaged `.cbor` weights under `repolaris.weights`.
 - **Signal Utility Hardening (`src/repolaris/utils/signal.py`, `tests/test_signal_utils.py`):** Added strict input validation, `np.rint` R-peak alignment, and deterministic `seed=42` synthetic ECG defaults.
 
 ### Removed
@@ -22,10 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **3D T-Wave SVD Crash Guard (`t_morphology.py`):** Filtered non-ECG channels (`Resp`, `SpO2`, `ACC`, `PLETH`, `ABP`, `EEG`, `EOG`, `EMG`) prior to SVD and added finite-value + max-abs rescale `LinAlgError` fallback, resolving all 8 `apnea-ecg` `*r` crashes.
 - **EC57 Annotation-Span Clipping (`ec57.py`):** Clipped test beat detections to `[first_ref - tol, last_ref + tol]` by default so unannotated Holter tails are not scored as false positives (lifting `ltafdb/117` from 55.1% to 99.87% +P).
 
-All notable changes to this project will be documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.9.9] - 2026-11-18 — SCP-ECG Huffman 19999, Phasor Delineator, Derived 12-Lead & Native EC57 CLI
 

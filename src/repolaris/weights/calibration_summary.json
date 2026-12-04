@@ -28,27 +28,13 @@
   "train_candidates": 20217,
   "val_candidates": 21574,
   "val_records": 90,
-  "open_loop_note": "lda_val/gbdt_val are open-loop Stage-1 candidate metrics; *_closed_loop_val are full-recording closed-loop AAMI V metrics.",
-  "lda_val": {
-    "v_pp": 72.0,
-    "v_se": 3.402646502835539,
-    "v_tp": 36,
-    "v_fp": 14,
-    "v_fn": 1022
-  },
+  "open_loop_note": "gbdt_val are open-loop Stage-1 candidate metrics; *_closed_loop_val are full-recording closed-loop AAMI V metrics.",
   "gbdt_val": {
     "v_pp": 96.96969696969697,
     "v_se": 6.049149338374291,
     "v_tp": 64,
     "v_fp": 2,
     "v_fn": 994
-  },
-  "lda_closed_loop_val": {
-    "v_pp": 88.37042354630294,
-    "v_se": 1.5409458478331621,
-    "v_tp": 1231,
-    "v_fp": 162,
-    "v_fn": 78655
   },
   "gbdt_closed_loop_val": {
     "v_pp": 98.45617529880478,

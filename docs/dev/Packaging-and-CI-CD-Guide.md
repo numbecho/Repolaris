@@ -72,10 +72,10 @@ pip install "briefcase==0.4.7"
 Execute the 3-step Briefcase workflow:
 
 ```bash
-# 1. Generate the platform-specific scaffold (add --no-docker on Linux host builds)
+# 1. Generate the platform-specific scaffold (add on Linux host builds)
 briefcase create --no-input
 
-# 2. Build the application code and dependencies (add --no-docker on Linux host builds)
+# 2. Build the application code and dependencies (add on Linux host builds)
 briefcase build --no-input
 
 # (Windows only) Copy the repository's LICENSE.rtf into the generated WiX (*.wxs) directory
@@ -83,15 +83,15 @@ briefcase build --no-input
 
 # 3. Generate the distribution installer
 #    - macOS:   briefcase package --no-input --adhoc-sign
-#    - Linux:   briefcase package --no-input --no-docker
+#    - Linux:   briefcase package --no-input
 #    - Windows: briefcase package --no-input
 briefcase package --no-input
 ```
 
-The resulting installers are located in `dist/` (matching version `1.0.0` in `pyproject.toml`):
-- **Windows**: `dist/Repolaris-1.0.0.msi`
-- **macOS**: `dist/Repolaris-1.0.0.dmg`
-- **Linux**: `dist/Repolaris-1.0.0.deb` (or `.AppImage`)
+The resulting installers are located in `dist/` (matching version `1.0.1` in `pyproject.toml`):
+- **Windows**: `dist/Repolaris-1.0.1.msi`
+- **macOS**: `dist/Repolaris-1.0.1.dmg`
+- **Linux**: `dist/Repolaris-1.0.1.deb` (or `.AppImage`)
 
 ---
 
@@ -100,15 +100,15 @@ The resulting installers are located in `dist/` (matching version `1.0.0` in `py
 Repolaris includes an automated multi-platform GitHub Actions workflow located at `.github/workflows/build-artifacts.yml` (scoped with `permissions: contents: read`, `QT_QPA_PLATFORM: offscreen`, `PYTHONUTF8: "1"`, and PR-only concurrency cancellation).
 
 ### Workflow Triggers
-* **Push to `main` & Pull Requests**: Runs the `lint`, `test`, and `uv-test` verification jobs across the full **192-test** pytest suite.
+* **Push to `main` & Pull Requests**: Runs the `lint`, `test`, and `uv-test` verification jobs across the full **225-test** pytest suite.
 * **Release Tags (`v*`)**: Validates that the tag matches `project.version`, `tool.briefcase.version`, and `repolaris.__version__`, runs all CI checks, and builds cross-platform installers in `briefcase-release`.
 * **Manual Dispatch (`workflow_dispatch`)**: Runs CI on demand; pass the boolean input `build_installers: true` (defaults to `false`) to also execute `briefcase-release`.
 
 ### Pipeline Jobs
 1. **`lint` Job (`ubuntu-24.04`, Python `3.14`)**: Verifies tag-to-version parity on `v*` tags, syncs dev lint tooling via `uv sync --frozen --no-install-project --only-group dev`, and runs `uv run ruff check src tests`.
-2. **`test` Job (`ubuntu-24.04`, Python `3.12`)**: Installs headless Qt runtime libraries (`libgl1`, `libegl1`, `libxkbcommon-x11-0`, `libdbus-1-3`), installs `pip install -e ".[dev,gui,wfdb]"`, and runs `pytest -v` across all 192 tests.
+2. **`test` Job (`ubuntu-24.04`, Python `3.12`)**: Installs headless Qt runtime libraries (`libgl1`, `libegl1`, `libxkbcommon-x11-0`, `libdbus-1-3`), installs `pip install -e ".[dev,gui,wfdb]"`, and runs `pytest -v` across all 225 tests.
 3. **`uv-test` Job (`ubuntu-24.04`, matrix `3.12`, `3.13`, `3.14`, and experimental `3.15` with `continue-on-error: true`)**: Uses `astral-sh/setup-uv@v5` with `UV_PYTHON` set per matrix leg and per-version `cache-suffix`, runs `uv sync --frozen --all-extras --dev`, and executes `uv run pytest -v`.
-4. **`briefcase-release` Job (`windows-2022`, `ubuntu-24.04`, `macos-15`)**: Gated on `needs: [lint, test, uv-test]` and `refs/tags/v*` (or `workflow_dispatch` with `build_installers: true`). Installs `briefcase==0.4.7`, runs Linux builds with `--no-docker` inside a clean system Python 3.12 venv, copies `LICENSE.rtf` into the Windows WiX `*.wxs` directory, passes `--adhoc-sign` on macOS only, and uploads `repolaris-distribution-<matrix.os>` artifacts (`if-no-files-found: error`, 30-day retention).
+4. **`briefcase-release` Job (`windows-2022`, `ubuntu-24.04`, `macos-15`)**: Gated on `needs: [lint, test, uv-test]` and `refs/tags/v*` (or `workflow_dispatch` with `build_installers: true`). Installs `briefcase==0.4.7`, runs Linux builds inside a clean system Python 3.12 venv, copies `LICENSE.rtf` into the Windows WiX `*.wxs` directory, passes `--adhoc-sign` on macOS only, and uploads `repolaris-distribution-<matrix.os>` artifacts (`if-no-files-found: error`, 30-day retention).
 
 ---
 

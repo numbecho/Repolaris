@@ -1,4 +1,4 @@
-# Repolaris: Architecture & Complete API Reference (v0.9.20)
+# Repolaris: Architecture & Complete API Reference (v1.0.1)
 
 This document provides technical documentation for every module, class, and function call across the modernized Repolaris framework.
 
@@ -10,9 +10,9 @@ Repolaris is organized into decoupled layers so that signal conditioning, electr
 
 ```
 src/repolaris/
-├── __init__.py               # Package metadata (__version__ = "0.9.20") and public exports
+├── __init__.py               # Package metadata (__version__ = "1.0.1") and public exports
 ├── config.py                 # Clinical thresholds and signal processing parameters
-├── plugins.py                # Thread-safe plugin registry (QRS, T-end, biomarkers, PVC support)
+├── plugins/ & weights/                # Thread-safe plugin registry (QRS, T-end, biomarkers, PVC support)
 ├── i18n.py                   # Multi-language localization (EN, ES, FR, DE, PT)
 ├── api/
 │   ├── __init__.py           # Unified in-process MVC service controllers
@@ -58,7 +58,7 @@ src/repolaris/
 │   ├── pdf_report.py         # Automated 2-page printable vector clinical PDF report generator
 │   ├── dicom_reader.py       # DICOM Waveform (SOP Class 1.2.840.10008.5.1.4.1.1.9.1.1/9.1.2)
 │   ├── hl7_reader.py         # HL7 Annotated ECG XML (ANSI/HL7 aECG) with European decimal normalization
-│   ├── scp_reader.py         # SCP-ECG (CEN EN 1064 / ISO 13713) with Section 2/5 safety guards
+│   ├── scp_reader.py         # SCP-ECG (CEN EN 1064 / ISO 13713) with CEN EN 1064 Default Huffman 19999 and Section 5 residual decoding
 │   ├── pecg_format.py        # Single-file exchange container (CBOR/JSON + Zstd/Deflate)
 │   ├── ishne_reader.py       # Official ISHNE 1.0 Holter (.ecg) binary parser & writer
 │   ├── e3c_reader.py         # Excorde 3C (.e3c) Holter archive parser
@@ -124,7 +124,7 @@ Suppresses respiration and motion baseline wander via two-stage moving median fi
 
 ## 4. Detection & Electrophysiology (`repolaris.detection`)
 
-### `repolaris.detection.qrs.detect_r_peaks(filtered_signal, fs, refractory_ms=250.0)`
+### `repolaris.detection.qrs.detect_r_peaks(filtered_signal, fs, refractory_ms=200.0)`
 Detects ventricular depolarization R-peaks using derivative squaring, moving-window integration, and local maximum refinement.
 
 ### `repolaris.detection.q_onset.detect_q_onset(signal, r_peak, fs, search_window_ms=100.0)`
@@ -160,7 +160,7 @@ Aggregates beat classifications, clinical events, and AF episodes into 1-hour Ho
 ### `repolaris.detection.pipeline.analyze_ecg(raw_signal, fs=500.0, config=None, progress_callback=None, multi_lead_signals=None, lead_names=None)`
 Master diagnostic pipeline orchestrating preprocessing, two-stage SQI, fiducials, AAMI + Hamilton OSEA classification, events diary, restitution, autonomic suite, AF burden, and hourly Holter trends.
 
-### `repolaris.detection.pipeline.analyze_ecg_stream(signal_or_path, fs=500.0, lead=0, chunk_duration_sec=300.0, overlap_sec=5.0, config=None, progress_callback=None)`
+### `repolaris.detection.pipeline.analyze_ecg_stream(signal_or_path, fs=500.0, lead="auto", chunk_duration_sec=None, overlap_sec=5.0, config=None, progress_callback=None)`
 Out-of-core chunked streaming pipeline for continuous 24h–48h Holter recordings. Processes overlapping windows, deduplicates boundary R-peaks, and aggregates study-wide `summary`, `qtvi`, `qtrr`, `hysteresis`, `hrv`, `hrt`, `af_report`, and `trends`.
 
 ---
@@ -185,7 +185,7 @@ Out-of-core chunked streaming pipeline for continuous 24h–48h Holter recording
 - `ishne_reader.py`: `read_ishne` and `write_ishne` for 1998 ISHNE 1.0 standard files.
 - `wfdb_reader.py`: `read_wfdb` for PhysioNet Format 16 and Format 212 bit-packed records.
 - `edf_reader.py`: `read_edf` for European Data Format (EDF / EDF+) files.
-- `e3c_reader.py`: `read_e3c` for Fukuda Denshi Excorde 3C archives.
+- `e3c_reader.py`: `read_e3c` for ICID (Cuba) Excorde 3C Holter archives.
 
 ---
 

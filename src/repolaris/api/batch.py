@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import csv
 import json
+import math
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from repolaris.detection.hamilton_classifier import HamiltonBeatClassifier
 from repolaris.detection.pipeline import analyze_ecg, analyze_ecg_stream
 from repolaris.io.ecg_loader import _EXT_FORMAT_MAP, load_ecg_dataset
 
@@ -180,18 +183,29 @@ class BatchAPI:
         if not root.exists() or not root.is_dir():
             raise FileNotFoundError(f"Batch input directory does not exist: {root}")
 
+        # Validate pvc_support up front so typos fail immediately instead of per-file
+        HamiltonBeatClassifier(fs=500.0, pvc_support=pvc_support)
+
+        excluded_outputs: set[Path] = set()
+        if output_csv_path is not None:
+            excluded_outputs.add(Path(output_csv_path).resolve())
+        if output_json_path is not None:
+            excluded_outputs.add(Path(output_json_path).resolve())
+
         pattern = "**/*" if recursive else "*"
         all_candidates = sorted(p for p in root.glob(pattern) if p.is_file())
 
-        # Collect WFDB header stems so companion .dat files are not analyzed twice
+        # Collect WFDB header stems so companion .dat/.mat files are not analyzed twice
         hea_stems = {p.with_suffix("") for p in all_candidates if p.suffix.lower() == ".hea"}
 
         ecg_files: list[Path] = []
         for p in all_candidates:
+            if p.resolve() in excluded_outputs:
+                continue
             ext = p.suffix.lower()
             if ext not in SUPPORTED_EXTENSIONS:
                 continue
-            if ext == ".dat" and p.with_suffix("") in hea_stems:
+            if ext in (".dat", ".mat") and p.with_suffix("") in hea_stems:
                 continue
             ecg_files.append(p)
 
@@ -223,6 +237,9 @@ class BatchAPI:
                     mode = "IN_MEMORY"
 
                 row = _extract_batch_row(f_path, res, mode=mode)
+                for _k, _v in list(row.items()):
+                    if isinstance(_v, float) and not math.isfinite(_v):
+                        row[_k] = 0.0
                 rows.append(row)
                 succeeded += 1
             except Exception as exc:
@@ -240,11 +257,17 @@ class BatchAPI:
         if output_csv_path is not None:
             csv_out = Path(output_csv_path)
             csv_out.parent.mkdir(parents=True, exist_ok=True)
-            with csv_out.open("w", newline="", encoding="utf-8") as cf:
-                writer = csv.DictWriter(cf, fieldnames=list(BATCH_BIOMARKER_COLUMNS))
-                writer.writeheader()
-                for r in rows:
-                    writer.writerow(r)
+            csv_tmp = csv_out.with_name(f".{csv_out.name}.tmp.{os.getpid()}")
+            try:
+                with csv_tmp.open("w", newline="", encoding="utf-8") as cf:
+                    writer = csv.DictWriter(cf, fieldnames=list(BATCH_BIOMARKER_COLUMNS))
+                    writer.writeheader()
+                    for r in rows:
+                        writer.writerow(r)
+                os.replace(csv_tmp, csv_out)
+            except Exception:
+                csv_tmp.unlink(missing_ok=True)
+                raise
 
         report_payload = {
             "input_directory": str(root),
@@ -258,7 +281,13 @@ class BatchAPI:
         if output_json_path is not None:
             json_out = Path(output_json_path)
             json_out.parent.mkdir(parents=True, exist_ok=True)
-            json_out.write_text(json.dumps(report_payload, indent=2), encoding="utf-8")
+            json_tmp = json_out.with_name(f".{json_out.name}.tmp.{os.getpid()}")
+            try:
+                json_tmp.write_text(json.dumps(report_payload, indent=2, allow_nan=False), encoding="utf-8")
+                os.replace(json_tmp, json_out)
+            except Exception:
+                json_tmp.unlink(missing_ok=True)
+                raise
 
         if progress_callback:
             progress_callback(1.0, f"Batch analysis complete ({succeeded}/{n_files} succeeded).")

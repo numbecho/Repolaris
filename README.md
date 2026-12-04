@@ -3,7 +3,7 @@
 **Clinical ECG Analysis, Ventricular Repolarization, and Ambulatory Holter Workstation**
 
 [![CI/CD](https://github.com/numbecho/Repolaris/actions/workflows/build-artifacts.yml/badge.svg)](https://github.com/numbecho/Repolaris/actions/workflows/build-artifacts.yml)
-[![Version](https://img.shields.io/badge/Version-v1.0.0-0f766e?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v1.0.1-0f766e?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/License-Apache%202.0-334155?style=flat-square)](LICENSE)
 [![Documentation](https://img.shields.io/badge/Docs-Wiki-1d4ed8?style=flat-square)](wiki/Home.md)
 
@@ -48,7 +48,7 @@ Evolving from the PyECG research platform (Suárez-León et al., Universidad de 
 | **European Data Format** | `.edf`, `.edf+` | Wearable Patches and Telemetry Devices | Continuous ambulatory ECG telemetry recordings. |
 | **PhysioNet WFDB** | `.hea`, `.dat`, `.mat`, `.atr` | Clinical Research Databases (MIT-BIH, QTDB, PTB-XL) | Multi-lead reference recordings and beat annotation files. |
 | **Repolaris Study Bundle** | `.pecg` | Physician-to-Physician Exchange | De-identified waveforms, clinical notes, and manual caliper overrides. |
-| **Delimited Text** | `.csv`, `.txt` | Wearable Sensors and Clinic Exports | Standard tabular and timestamped wearable ECG exports. |
+| **Delimited Text / NumPy** | `.csv`, `.txt`, `.npy` | Wearable Sensors and Clinic Exports | Standard tabular and timestamped wearable ECG exports. |
 
 ## Clinical Disclaimer
 

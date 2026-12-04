@@ -96,6 +96,7 @@ class AnnotationManager:
         reviewer: str = "Physician",
         notes: str = "",
         tolerance_samples: int = 25,
+        fs: float = 500.0,
     ) -> ECGAnnotation | None:
         """Overrides an existing beat annotation with a manual physician diagnosis.
 
@@ -125,7 +126,8 @@ class AnnotationManager:
             if notes:
                 target.notes = notes
             return target
-        ts = float(sample) / 500.0  # default 500 Hz fallback if not calibrated
+        eff_fs = float(fs) if fs and fs > 0 else 500.0
+        ts = float(sample) / eff_fs
         return self.add_annotation(
             sample=sample,
             timestamp_sec=ts,

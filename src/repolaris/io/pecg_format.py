@@ -136,8 +136,21 @@ def save_pecg(
 
     if progress_callback:
         progress_callback(0.15, "Preparing de-identified patient demographics and channel specifications...")
-    # 1. Prepare de-identified metadata dictionary (preserving age, race, sex, indication, pacemaker)
-    raw_pm = patient_info.get("pacemaker") if patient_info else None
+    if sampling_rate <= 0:
+        raise ValueError(f"sampling_rate must be positive, got {sampling_rate}")
+    if num_channels == 0 or num_samples == 0:
+        raise ValueError("Cannot save .pecg container with empty signals.")
+
+    # 1. Prepare de-identified metadata dictionary (supports both flat and nested meta["patient"])
+    p_src: dict[str, Any] = {}
+    if isinstance(patient_info, dict):
+        if isinstance(patient_info.get("patient"), dict):
+            p_src.update(patient_info["patient"])
+        for _k in ("age", "race", "sex", "gender", "indication", "pacemaker"):
+            if _k in patient_info and patient_info[_k] is not None:
+                p_src[_k] = patient_info[_k]
+
+    raw_pm = p_src.get("pacemaker")
     if raw_pm is None:
         pm_status = "NO"
     elif isinstance(raw_pm, bool):
@@ -146,11 +159,11 @@ def save_pecg(
         pm_status = str(raw_pm).strip()
 
     patient_dict = {
-        "age": patient_info.get("age") if patient_info else None,
-        "race": patient_info.get("race") if patient_info else None,
-        "sex": patient_info.get("sex", "UNKNOWN") if patient_info else "UNKNOWN",
-        "indication": patient_info.get("indication", "") if patient_info else "",
-        "pacemaker": pm_status
+        "age": p_src.get("age"),
+        "race": p_src.get("race"),
+        "sex": p_src.get("sex", p_src.get("gender", "UNKNOWN")),
+        "indication": p_src.get("indication", ""),
+        "pacemaker": pm_status,
     }
 
     channels_spec = []
@@ -198,7 +211,7 @@ def save_pecg(
     # 3. Compress waveform payload
     if progress_callback:
         progress_callback(0.40, "Compressing waveform payload...")
-    comp_mode = compression.lower()
+    comp_mode = (compression or "none").lower()
     if comp_mode == "zstd":
         if HAS_ZSTD:
             waveform_payload = _compress_zstd(raw_waveform_bytes)
@@ -228,10 +241,18 @@ def save_pecg(
 
     if progress_callback:
         progress_callback(0.80, f"Writing .pecg binary container to {filepath.name}...")
-    with open(filepath, "wb") as f:
-        f.write(header)
-        f.write(meta_bytes)
-        f.write(waveform_payload)
+    filepath.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = filepath.with_name(f".{filepath.name}.tmp.{os.getpid()}")
+    try:
+        with open(tmp_path, "wb") as f:
+            f.write(header)
+            f.write(meta_bytes)
+            f.write(waveform_payload)
+        os.replace(tmp_path, filepath)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
 
     if progress_callback:
         progress_callback(1.0, f"Successfully exported {filepath.name}")

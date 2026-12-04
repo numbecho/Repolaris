@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from repolaris.detection.hamilton_classifier import BeatClass
+from repolaris.detection.classifier import BeatClass
 from repolaris.plugins import BeatContext
 
 logger = logging.getLogger(__name__)

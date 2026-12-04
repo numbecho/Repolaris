@@ -1076,7 +1076,7 @@ def _iter_array_chunks(
     overlap_sec: float,
 ) -> Iterator[dict[str, Any]]:
     """Yields overlapping chunks from an in-memory or memory-mapped 1D or 2D (n_leads, n_samples) array."""
-    raw_arr = np.asarray(signal_arr, dtype=np.float32)
+    raw_arr = signal_arr if isinstance(signal_arr, np.ndarray) else np.asarray(signal_arr)
     total_samples = raw_arr.shape[1] if raw_arr.ndim == 2 else len(raw_arr)
     chunk_samples = max(1, int(round(chunk_duration_sec * fs)))
     overlap_samples = max(0, int(round(overlap_sec * fs)))
@@ -1087,7 +1087,8 @@ def _iter_array_chunks(
         c_end = min(total_samples, c_start + chunk_samples)
         w_start = max(0, c_start - overlap_samples)
         w_end = min(total_samples, c_end + overlap_samples)
-        sig_slice = raw_arr[:, w_start:w_end] if raw_arr.ndim == 2 else raw_arr[w_start:w_end]
+        raw_slice = raw_arr[:, w_start:w_end] if raw_arr.ndim == 2 else raw_arr[w_start:w_end]
+        sig_slice = np.asarray(raw_slice, dtype=np.float32)
         yield {
             "chunk_index": c_idx,
             "start_sample": w_start,
@@ -1118,6 +1119,9 @@ def analyze_ecg_stream(
 
     if config is None:
         config = ECGConfig(sampling_rate=fs)
+
+    # Validate pvc_support up front so invalid names fail immediately even on 0-chunk inputs
+    HamiltonBeatClassifier(fs=fs if fs > 0 else 500.0, pvc_support=pvc_support)
 
     auto_lead_mode = isinstance(lead, str) and lead.strip().lower() == "auto"
     eff_chunk_sec = float(chunk_duration_sec) if chunk_duration_sec is not None else 300.0
@@ -1157,6 +1161,8 @@ def analyze_ecg_stream(
     stream_hamilton_clf: HamiltonBeatClassifier | None = None
     stream_hamilton_lead: int | None = None
     stream_hamilton_fs: float | None = None
+    stream_af_stabilized = False
+    stream_st_episodes: list[dict[str, Any]] = []
     lead_names_list: list[str] = []
 
     for ch in chunk_iter:
@@ -1249,8 +1255,26 @@ def analyze_ecg_stream(
                     consec_superior_chunks = 0
 
             sig_1d = sig_win[active_lead_idx]
+            del cond_chunk, raw_chunk, chunk_vote
         else:
-            sig_1d = sig_win[0] if (isinstance(sig_win, np.ndarray) and sig_win.ndim == 2) else sig_win
+            if isinstance(sig_win, np.ndarray) and sig_win.ndim == 2:
+                n_ch_leads = sig_win.shape[0]
+                if isinstance(lead, int):
+                    if lead < 0 or lead >= n_ch_leads:
+                        raise ValueError(f"Lead index {lead} out of range for {n_ch_leads}-lead signal.")
+                    active_lead_idx = lead
+                elif isinstance(lead, str) and lead_names_list and lead in lead_names_list:
+                    active_lead_idx = lead_names_list.index(lead)
+                elif isinstance(lead, str) and lead.strip().isdigit():
+                    li = int(lead.strip())
+                    if li < 0 or li >= n_ch_leads:
+                        raise ValueError(f"Lead index {li} out of range for {n_ch_leads}-lead signal.")
+                    active_lead_idx = li
+                else:
+                    raise ValueError(f"Unknown lead '{lead}' for {n_ch_leads}-lead array.")
+                sig_1d = sig_win[active_lead_idx]
+            else:
+                sig_1d = sig_win
 
         if (
             stream_hamilton_clf is None
@@ -1284,6 +1308,22 @@ def analyze_ecg_stream(
             edr_list.append(res_win["edr"])
         if not p_wave_list and res_win.get("p_wave"):
             p_wave_list.append(res_win["p_wave"])
+        if isinstance(res_win.get("ectopic_summary"), dict) and res_win["ectopic_summary"].get("af_stabilized"):
+            stream_af_stabilized = True
+        st_win = res_win.get("st_segment")
+        if isinstance(st_win, dict):
+            w_offset_sec = w_start / actual_fs if actual_fs > 0 else 0.0
+            c_start_sec = core_start / actual_fs if actual_fs > 0 else 0.0
+            c_end_sec = core_end / actual_fs if actual_fs > 0 else 0.0
+            for ep in st_win.get("episodes", []):
+                ep_copy = dict(ep)
+                ep_start = float(ep_copy.get("start_time_sec", 0.0)) + w_offset_sec
+                ep_end = float(ep_copy.get("end_time_sec", 0.0)) + w_offset_sec
+                if c_start_sec <= ep_start < c_end_sec:
+                    ep_copy["episode_index"] = len(stream_st_episodes) + 1
+                    ep_copy["start_time_sec"] = round(ep_start, 2)
+                    ep_copy["end_time_sec"] = round(ep_end, 2)
+                    stream_st_episodes.append(ep_copy)
         pm_win = res_win.get("pacemaker") or {}
         for sp in pm_win.get("spike_samples", []):
             g_sp = int(sp) + w_start
@@ -1336,7 +1376,7 @@ def analyze_ecg_stream(
 
                 last_r_peak = global_r
                 n_beats_total += 1
-        del res_win
+        del res_win, sig_1d, sig_win, ch
 
     beat_arr = np.ascontiguousarray(beat_buf[:n_beats_total])
     del beat_buf
@@ -1376,8 +1416,8 @@ def analyze_ecg_stream(
         "rhythm_patterns": rhythm_counts,
         "vt_runs": rhythm_counts.get("VT_RUN", 0),
         "couplet_episodes": rhythm_counts.get("COUPLET", 0),
-        "af_stabilized": False,
-        "template_cluster_count": len(counts),
+        "af_stabilized": bool(stream_af_stabilized),
+        "template_cluster_count": len(stream_hamilton_clf.templates) if stream_hamilton_clf is not None else len(counts),
     }
     summary["ectopic_summary"] = ectopic_summary
 
@@ -1429,6 +1469,17 @@ def analyze_ecg_stream(
         st_j60s = beat_arr["st_j60_uv"]
         st_j80s = beat_arr["st_j80_uv"]
         st_slopes = beat_arr["st_slope_mv_per_sec"]
+        st_ep_dur = sum(float(ep.get("duration_sec", 0.0)) for ep in stream_st_episodes)
+        st_burden = round(min(100.0, (st_ep_dur / rec_dur) * 100.0), 2) if rec_dur > 0 and stream_st_episodes else 0.0
+        st_verdict = (
+            "ISCHEMIC_EPISODES_DETECTED"
+            if stream_st_episodes
+            else (
+                "BORDERLINE_ST_DEVIATION"
+                if (float(np.max(st_uvs)) >= 100.0 or float(np.min(st_uvs)) <= -100.0)
+                else "NORMAL"
+            )
+        )
         st_stream_summary = {
             "mean_st_j60_uv": round(float(np.mean(st_j60s)), 2),
             "mean_st_j80_uv": round(float(np.mean(st_j80s)), 2),
@@ -1436,11 +1487,11 @@ def analyze_ecg_stream(
             "max_st_elevation_uv": round(max(0.0, float(np.max(st_uvs))), 2),
             "max_st_depression_uv": round(min(0.0, float(np.min(st_uvs))), 2),
             "mean_st_slope_mv_per_sec": round(float(np.mean(st_slopes)), 3),
-            "num_episodes": 0,
-            "episodes": [],
-            "ischemic_burden_pct": 0.0,
+            "num_episodes": len(stream_st_episodes),
+            "episodes": stream_st_episodes,
+            "ischemic_burden_pct": st_burden,
             "hourly_st_trends": [],
-            "verdict": "NORMAL",
+            "verdict": st_verdict,
         }
     else:
         st_stream_summary = {

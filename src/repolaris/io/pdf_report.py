@@ -21,6 +21,7 @@ from matplotlib.figure import Figure
 import numpy as np
 
 
+
 def _style_grid_table(
     tbl: Any,
     fontsize: float,
@@ -77,14 +78,22 @@ def _render_page1_summary(
         fontweight="bold",
         color="#0f172a",
     )
+    import repolaris as _repolaris
+
+    REPOLARIS_VERSION = getattr(_repolaris, "__version__", "1.0.1")
     gen_ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
     ax_hdr.text(
         0.0,
         0.15,
-        f"Lead: {lead_name}  |  Sampling Rate: {fs:.0f} Hz  |  Generated: {gen_ts}  |  Engine: Repolaris v0.9.6",
+        f"Lead: {lead_name}  |  Sampling Rate: {fs:.0f} Hz  |  Generated: {gen_ts}  |  Engine: Repolaris v{REPOLARIS_VERSION}",
         fontsize=8.5,
         color="#475569",
     )
+
+    if isinstance(meta.get("patient"), dict):
+        merged_meta = dict(meta["patient"])
+        merged_meta.update({k: v for k, v in meta.items() if k != "patient" and v is not None})
+        meta = merged_meta
 
     ax_meta = fig1.add_axes([0.06, 0.78, 0.88, 0.10])
     ax_meta.axis("off")
@@ -238,16 +247,32 @@ def _render_page1_summary(
     )
 
     ev_headers = ["Time (s)", "Event Type", "Severity", "Metric", "Clinical Description"]
-    ev_rows = [
-        [
-            f"{ev.get('timestamp_sec', 0.0):.2f}s",
-            str(ev.get("event_type", "EVENT")),
-            str(ev.get("severity", "INFO")),
-            f"{ev.get('metric_value', 0.0):.1f} {ev.get('unit', '')}",
-            str(ev.get("description", ""))[:48],
-        ]
-        for ev in events[:8]
-    ] or [["--", "NONE", "INFO", "--", "No abnormal clinical events detected."]]
+    ev_rows = []
+    for ev in events[:8]:
+        if isinstance(ev, dict):
+            ev_t = ev.get("timestamp_sec")
+            ev_type = ev.get("event_type", "EVENT")
+            ev_sev = ev.get("severity", "INFO")
+            ev_val = ev.get("metric_value")
+            ev_unit = ev.get("unit", "")
+            ev_desc = ev.get("description", "")
+        else:
+            ev_t = getattr(ev, "timestamp_sec", 0.0)
+            ev_type = getattr(ev, "event_type", "EVENT")
+            ev_sev = getattr(ev, "severity", "INFO")
+            ev_val = getattr(ev, "metric_value", 0.0)
+            ev_unit = getattr(ev, "unit", "")
+            ev_desc = getattr(ev, "description", "")
+        ev_type_s = ev_type.value if hasattr(ev_type, "value") else str(ev_type)
+        ev_rows.append([
+            f"{float(ev_t or 0.0):.2f}s",
+            ev_type_s,
+            str(ev_sev),
+            f"{float(ev_val or 0.0):.1f} {ev_unit}",
+            str(ev_desc)[:48],
+        ])
+    if not ev_rows:
+        ev_rows = [["--", "NONE", "INFO", "--", "No abnormal clinical events detected."]]
 
     tbl_ev = ax_ev.table(
         cellText=ev_rows,
@@ -338,7 +363,7 @@ def _render_page2_holter_and_dynamics(analysis_results: dict[str, Any]) -> Figur
     ax_qtrr = fig2.add_axes([0.55, 0.10, 0.38, 0.38])
     if qtrr and "rr_raw_sec" in qtrr and "qt_ms" in qtrr:
         rr_raw = np.asarray(qtrr["rr_raw_sec"], dtype=np.float64)
-        rr_eff = np.asarray(qtrr.get("rr_effective_sec", rr_raw), dtype=np.float64)
+        rr_eff = np.asarray(qtrr.get("rr_effective_sec", qtrr.get("rr_used_sec", rr_raw)), dtype=np.float64)
         qt_ms_arr = np.asarray(qtrr["qt_ms"], dtype=np.float64)
         valid_mask = rr_raw > 0.2
         if np.any(valid_mask):

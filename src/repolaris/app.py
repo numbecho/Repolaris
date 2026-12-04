@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import contextlib
+import copy
 import logging
 import os
 import sys
@@ -36,7 +37,7 @@ from repolaris.detection.qtrr import QTRR_MODEL_METADATA, SUPPORTED_QTRR_MODELS
 from repolaris.i18n import SUPPORTED_LANGUAGES, get_current_locale, set_locale, tr
 
 try:
-    from PySide6.QtCore import Qt, QThread, QUrl, Signal
+    from PySide6.QtCore import QAbstractTableModel, Qt, QThread, QUrl, Signal
     from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QKeySequence
     from PySide6.QtWidgets import (
         QApplication,
@@ -56,6 +57,7 @@ try:
         QPushButton,
         QScrollArea,
         QSplitter,
+        QTableView,
         QTableWidget,
         QTableWidgetItem,
         QTabWidget,
@@ -271,6 +273,8 @@ except ImportError:
     QPushButton = _QMock  # type: ignore
     QLabel = _QMock  # type: ignore
     QFileDialog = _QMock  # type: ignore
+    QAbstractTableModel = _QMock  # type: ignore
+    QTableView = _QMock  # type: ignore
     QTableWidget = _QMock  # type: ignore
     QTableWidgetItem = _QMock  # type: ignore
     QHeaderView = _QMock  # type: ignore
@@ -360,10 +364,13 @@ except ImportError:
 
 
 
+_ORPHAN_THREADS: set[Any] = set()
+
+
 class BackgroundTaskWorker(QThread):
     """Executes long-running API tasks in a dedicated background worker thread with cooperative cancellation."""
     progress = Signal(float, str)
-    finished = Signal(object)
+    result_ready = Signal(object)
     error = Signal(str)
 
     def __init__(self, task_func: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
@@ -407,13 +414,154 @@ class BackgroundTaskWorker(QThread):
             result = self.task_func(*self.args, **call_kwargs)
             if not self.is_cancelled():
                 logger.debug("Completed BackgroundTaskWorker '%s' on thread %s", task_name, thread_name)
-                self.finished.emit(result)
+                self.result_ready.emit(result)
             else:
                 logger.info("Discarding stale result from superseded worker '%s'", task_name)
         except Exception as exc:
             logger.exception("Error in BackgroundTaskWorker '%s': %s", task_name, exc)
             if not self.is_cancelled():
                 self.error.emit(str(exc))
+
+
+class _VirtualCellItem:
+    """Lightweight read-only cell proxy preserving `.text()` compatibility for virtual BeatTableView."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    def text(self) -> str:
+        return self._text
+
+
+class BeatTableModel(QAbstractTableModel):  # type: ignore[misc]
+    """O(1) virtual table model backing 100k+ Holter beats (lists or BeatArrayProxy) with sparse overrides."""
+
+    def __init__(self, parent: Any = None) -> None:
+        super().__init__(parent)
+        self._beats: Any = []
+        self._overrides: dict[int, dict[str, Any]] = {}
+        self._headers: list[str] = ["#", "Time", "Class", "Pattern", "RR", "HR", "QT", "QTc"]
+
+    def set_headers(self, headers: list[str]) -> None:
+        self._headers = list(headers)
+        if hasattr(self, "headerDataChanged"):
+            with contextlib.suppress(Exception):
+                self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, max(0, len(self._headers) - 1))
+
+    def set_beats(self, beats: Any, overrides: dict[int, dict[str, Any]] | None = None) -> None:
+        if hasattr(self, "beginResetModel"):
+            self.beginResetModel()
+        self._beats = beats if beats is not None else []
+        self._overrides = overrides if overrides is not None else {}
+        if hasattr(self, "endResetModel"):
+            self.endResetModel()
+
+    def notify_row_changed(self, row: int) -> None:
+        if 0 <= row < len(self._beats) and hasattr(self, "index") and hasattr(self, "dataChanged"):
+            with contextlib.suppress(Exception):
+                self.dataChanged.emit(self.index(row, 0), self.index(row, len(self._headers) - 1))
+
+    def rowCount(self, parent: Any = None) -> int:
+        if parent is not None and hasattr(parent, "isValid") and parent.isValid():
+            return 0
+        return len(self._beats)
+
+    def columnCount(self, parent: Any = None) -> int:
+        if parent is not None and hasattr(parent, "isValid") and parent.isValid():
+            return 0
+        return len(self._headers)
+
+    def _cell_text(self, row: int, col: int) -> str:
+        if row < 0 or row >= len(self._beats):
+            return ""
+        base = self._beats[row]
+        ov = self._overrides.get(row)
+        b = {**base, **ov} if ov else base
+        if col == 0:
+            return str(int(b.get("beat_index", row)) + 1)
+        if col == 1:
+            return f"{float(b.get('time_sec', 0.0)):.2f}"
+        if col == 2:
+            return str(b.get("beat_class", "N"))
+        if col == 3:
+            return str(b.get("rhythm_pattern", "NSR"))
+        if col == 4:
+            rr_ms_val = float(b.get("rr_sec", 0.0)) * 1000.0
+            return f"{rr_ms_val:.0f}" if rr_ms_val > 0 else "--"
+        if col == 5:
+            hr_val = float(b.get("hr_bpm", 0.0))
+            return f"{hr_val:.1f}" if np.isfinite(hr_val) and hr_val > 0 else "--"
+        if col == 6:
+            return f"{float(b.get('qt_ms', 0.0)):.0f}"
+        if col == 7:
+            qtc_b_val = (b.get("qtc") or {}).get("bazett_ms")
+            return f"{float(qtc_b_val):.0f}" if qtc_b_val is not None else "--"
+        return ""
+
+    def data(self, index: Any, role: int = 0) -> Any:
+        if not index or (hasattr(index, "isValid") and not index.isValid()):
+            return None
+        row, col = index.row(), index.column()
+        display_role = getattr(Qt.ItemDataRole, "DisplayRole", 0)
+        fg_role = getattr(Qt.ItemDataRole, "ForegroundRole", 9)
+        if role == display_role:
+            return self._cell_text(row, col)
+        if role == fg_role and col == 2:
+            b_class = self._cell_text(row, 2)
+            return QColor(_BEAT_CLASS_COLORS.get(b_class, "#94a3b8"))
+        return None
+
+    def headerData(self, section: int, orientation: Any, role: int = 0) -> Any:
+        display_role = getattr(Qt.ItemDataRole, "DisplayRole", 0)
+        if role == display_role and orientation == getattr(Qt.Orientation, "Horizontal", 1):
+            if 0 <= section < len(self._headers):
+                return self._headers[section]
+        return None
+
+
+class BeatTableView(QTableView):  # type: ignore[misc]
+    """Virtual QTableView for Cycle-by-Cycle Beat Inspector with QTableWidget-compatible helpers."""
+
+    cellClicked = Signal(int, int)
+    cellDoubleClicked = Signal(int, int)
+
+    def __init__(self, parent: Any = None) -> None:
+        super().__init__(parent)
+        self._beat_model = BeatTableModel(self)
+        if hasattr(self, "setModel"):
+            self.setModel(self._beat_model)
+        if hasattr(self, "setEditTriggers"):
+            self.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
+        if hasattr(self, "setSelectionBehavior"):
+            self.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        if hasattr(self, "clicked"):
+            self.clicked.connect(lambda idx: self.cellClicked.emit(idx.row(), idx.column()))
+        if hasattr(self, "doubleClicked"):
+            self.doubleClicked.connect(lambda idx: self.cellDoubleClicked.emit(idx.row(), idx.column()))
+
+    def setHorizontalHeaderLabels(self, labels: list[str]) -> None:
+        self._beat_model.set_headers(labels)
+
+    def set_beats(self, beats: Any, overrides: dict[int, dict[str, Any]] | None = None) -> None:
+        self._beat_model.set_beats(beats, overrides)
+
+    def notify_row_changed(self, row: int) -> None:
+        self._beat_model.notify_row_changed(row)
+
+    def setRowCount(self, count: int) -> None:
+        if count == 0:
+            self._beat_model.set_beats([])
+
+    def rowCount(self) -> int:
+        return self._beat_model.rowCount()
+
+    def columnCount(self) -> int:
+        return self._beat_model.columnCount()
+
+    def item(self, row: int, col: int) -> _VirtualCellItem | None:
+        if row < 0 or row >= self._beat_model.rowCount() or col < 0 or col >= self._beat_model.columnCount():
+            return None
+        return _VirtualCellItem(self._beat_model._cell_text(row, col))
 
 # -----------------------------------------------------------------------------
 # THEME SPECIFICATIONS (Dark, Light, Color Blind Friendly)
@@ -467,7 +615,7 @@ THEMES: dict[str, dict[str, Any]] = {
             QTabWidget::pane { border: 1px solid #2e3650; background-color: #141724; border-radius: 8px; }
             QTabBar::tab { background: #1a1e2e; color: #94a3b8; padding: 8px 16px; border-top-left-radius: 6px; border-top-right-radius: 6px; font-weight: 600; margin-right: 2px; }
             QTabBar::tab:selected { background: #2563eb; color: #ffffff; }
-            QTableWidget { background-color: #141724; border: none; gridline-color: #23293d; selection-background-color: #1e3a8a; selection-color: #ffffff; }
+            QTableWidget, QTableView { background-color: #141724; border: none; gridline-color: #23293d; selection-background-color: #1e3a8a; selection-color: #ffffff; }
             QHeaderView::section { background-color: #1a1e2e; color: #94a3b8; border: none; border-bottom: 1px solid #2e3650; padding: 6px; font-weight: 600; font-size: 9pt; }
             QGroupBox { font-weight: bold; border: 1px solid #2e3650; border-radius: 6px; margin-top: 8px; padding-top: 10px; color: #60a5fa; }
             QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
@@ -522,7 +670,7 @@ THEMES: dict[str, dict[str, Any]] = {
             QTabWidget::pane { border: 1px solid #cbd5e1; background-color: #ffffff; border-radius: 8px; }
             QTabBar::tab { background: #e2e8f0; color: #475569; padding: 8px 16px; border-top-left-radius: 6px; border-top-right-radius: 6px; font-weight: 600; margin-right: 2px; }
             QTabBar::tab:selected { background: #0284c7; color: #ffffff; }
-            QTableWidget { background-color: #ffffff; border: none; gridline-color: #f1f5f9; selection-background-color: #e0f2fe; selection-color: #0369a1; }
+            QTableWidget, QTableView { background-color: #ffffff; border: none; gridline-color: #f1f5f9; selection-background-color: #e0f2fe; selection-color: #0369a1; }
             QHeaderView::section { background-color: #f8fafc; color: #475569; border: none; border-bottom: 1px solid #cbd5e1; padding: 6px; font-weight: 600; font-size: 9pt; }
             QGroupBox { font-weight: bold; border: 1px solid #cbd5e1; border-radius: 6px; margin-top: 8px; padding-top: 10px; color: #0284c7; }
             QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
@@ -577,7 +725,7 @@ THEMES: dict[str, dict[str, Any]] = {
             QTabWidget::pane { border: 2px solid #555555; background-color: #181818; border-radius: 8px; }
             QTabBar::tab { background: #262626; color: #b0bec5; padding: 8px 16px; border-top-left-radius: 6px; border-top-right-radius: 6px; font-weight: bold; margin-right: 2px; }
             QTabBar::tab:selected { background: #0072b2; color: #ffffff; border-bottom: 2px solid #f0e442; }
-            QTableWidget { background-color: #181818; border: none; gridline-color: #333333; selection-background-color: #005587; selection-color: #ffffff; }
+            QTableWidget, QTableView { background-color: #181818; border: none; gridline-color: #333333; selection-background-color: #005587; selection-color: #ffffff; }
             QHeaderView::section { background-color: #262626; color: #ffffff; border: none; border-bottom: 2px solid #555555; padding: 6px; font-weight: bold; font-size: 9pt; }
             QGroupBox { font-weight: bold; border: 2px solid #555555; border-radius: 6px; margin-top: 8px; padding-top: 10px; color: #56b4e9; }
             QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
@@ -1227,6 +1375,25 @@ class SettingsDialog(QDialog):
         self.combo_t_end.currentIndexChanged.connect(self._on_t_end_selected)
         layout.addWidget(self.combo_t_end)
 
+        # 8. Stage 2 PVC Classification Support Plugin
+        self.lbl_pvc_section = QLabel(tr("settings_pvc_support"))
+        self.lbl_pvc_section.setStyleSheet("font-weight: bold; font-size: 10pt; margin-top: 4px;")
+        layout.addWidget(self.lbl_pvc_section)
+
+        self.combo_pvc_support = QComboBox()
+        self.pvc_support_modes = [
+            ("none", tr("pvc_support_none")),
+            ("gbdt", tr("pvc_support_gbdt")),
+        ]
+        pvc_idx = 0
+        for idx, (pid, pname) in enumerate(self.pvc_support_modes):
+            self.combo_pvc_support.addItem(pname, pid)
+            if pid == getattr(self.main_window, "current_pvc_support", "none"):
+                pvc_idx = idx
+        self.combo_pvc_support.setCurrentIndex(pvc_idx)
+        self.combo_pvc_support.currentIndexChanged.connect(self._on_pvc_support_selected)
+        layout.addWidget(self.combo_pvc_support)
+
         # Description Cue
         self.lbl_theme_desc = QLabel(tr(THEMES[self.main_window.current_theme_id]["desc_key"]))
         self.lbl_theme_desc.setWordWrap(True)
@@ -1261,6 +1428,12 @@ class SettingsDialog(QDialog):
             self.lbl_qtrr_section.setText(tr("settings_qtrr_model"))
             self.lbl_hyst_section.setText(tr("settings_hysteresis_mode"))
             self.lbl_tend_section.setText(tr("settings_t_end_method"))
+        if hasattr(self, "lbl_pvc_section"):
+            self.lbl_pvc_section.setText(tr("settings_pvc_support"))
+            self.combo_pvc_support.blockSignals(True)
+            self.combo_pvc_support.setItemText(0, tr("pvc_support_none"))
+            self.combo_pvc_support.setItemText(1, tr("pvc_support_gbdt"))
+            self.combo_pvc_support.blockSignals(False)
         self.btn_done.setText(tr("btn_close"))
 
         # Refresh theme dropdowns
@@ -1331,6 +1504,13 @@ class SettingsDialog(QDialog):
         if tend_id:
             self.main_window.set_t_end_method(tend_id)
 
+    def _on_pvc_support_selected(self, index: int) -> None:
+        if index < 0:
+            return
+        pvc_id = self.combo_pvc_support.itemData(index)
+        if pvc_id:
+            self.main_window.set_pvc_support(pvc_id)
+
 class MainWindow(QMainWindow):
     """Clinical Electrocardiogram Analysis & Colleague Exchange Workstation."""
 
@@ -1358,6 +1538,9 @@ class MainWindow(QMainWindow):
         self.current_qtrr_model: str = "linear"
         self.current_hysteresis_mode: str = "exponential"
         self.current_t_end_method: str = "hybrid"
+        self.current_pvc_support: str = "none"
+        self._beat_overrides: dict[int, dict[str, Any]] = {}
+        self._is_closing: bool = False
         self._active_worker: Any | None = None
         self._retired_workers: list[Any] = []
 
@@ -1569,7 +1752,7 @@ class MainWindow(QMainWindow):
             QTabWidget::pane { border: 1px solid #2e3650; background-color: #141724; border-radius: 8px; }
             QTabBar::tab { background: #1a1e2e; color: #94a3b8; padding: 8px 16px; border-top-left-radius: 6px; border-top-right-radius: 6px; font-weight: 600; margin-right: 2px; }
             QTabBar::tab:selected { background: #2563eb; color: #ffffff; }
-            QTableWidget { background-color: #141724; border: none; gridline-color: #23293d; selection-background-color: #1e3a8a; selection-color: #ffffff; }
+            QTableWidget, QTableView { background-color: #141724; border: none; gridline-color: #23293d; selection-background-color: #1e3a8a; selection-color: #ffffff; }
             QHeaderView::section { background-color: #1a1e2e; color: #94a3b8; border: none; border-bottom: 1px solid #2e3650; padding: 6px; font-weight: 600; font-size: 9pt; }
         """)
 
@@ -1995,6 +2178,8 @@ class MainWindow(QMainWindow):
         ev_layout = QVBoxLayout(events_tab)
         ev_layout.setContentsMargins(8, 8, 8, 8)
         self.events_table = QTableWidget(0, 4)
+        if hasattr(self.events_table, 'setEditTriggers'):
+            self.events_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.events_table.setHorizontalHeaderLabels([
             tr("hdr_time"), tr("hdr_event"), tr("hdr_value"), tr("hdr_severity")
         ])
@@ -2010,7 +2195,7 @@ class MainWindow(QMainWindow):
         beats_tab = QWidget()
         b_layout = QVBoxLayout(beats_tab)
         b_layout.setContentsMargins(8, 8, 8, 8)
-        self.beat_table = QTableWidget(0, 8)
+        self.beat_table = BeatTableView()
         self.beat_table.setHorizontalHeaderLabels([
             tr("hdr_beat_num"),
             tr("hdr_time"),
@@ -2113,6 +2298,8 @@ class MainWindow(QMainWindow):
 
         # 10-Model Comparative Ranking Table (Click row to switch active model)
         self.qtrr_models_table = QTableWidget(0, 8)
+        if hasattr(self.qtrr_models_table, 'setEditTriggers'):
+            self.qtrr_models_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.qtrr_models_table.setHorizontalHeaderLabels([
             tr("qtrr_hdr_model"),
             tr("qtrr_hdr_eq"),
@@ -2388,6 +2575,11 @@ class MainWindow(QMainWindow):
 
     def _close_study(self) -> None:
         """Closes the active study and resets all waveform and clinical inspector panes."""
+        self._retire_active_worker(timeout_ms=0)
+        self.signal_data = None
+        self.time_data = None
+        self.current_beat_index = 0
+        self._beat_overrides.clear()
         self.multi_lead_signals.clear()
         self.current_filename = tr("no_study_loaded")
         self.lbl_file_badge.setText(self.current_filename)
@@ -2488,7 +2680,8 @@ class MainWindow(QMainWindow):
 
     def _show_about_dialog(self) -> None:
         """Displays About dialog with brand, credits, release version, and electrophysiology compliance."""
-        QMessageBox.about(self, tr("about_title"), tr("about_text"))
+        import repolaris as _repolaris
+        QMessageBox.about(self, tr("about_title"), tr("about_text", version=getattr(_repolaris, "__version__", "1.0.1")))
 
     def _show_help_dialog(self) -> None:
         """Displays clinical reference and keyboard shortcuts help dialog."""
@@ -2930,12 +3123,12 @@ class MainWindow(QMainWindow):
         if hasattr(prev, "cancel"):
             prev.cancel()
         if hasattr(prev, "isRunning") and prev.isRunning():
-            logger.info("Superseding active BackgroundTaskWorker; waiting up to %d ms", timeout_ms)
             prev.quit()
-            if not prev.wait(timeout_ms):
-                logger.warning("Superseded worker still running after %d ms; holding reference in _retired_workers", timeout_ms)
+            if timeout_ms > 0:
+                prev.wait(timeout_ms)
+            if prev.isRunning():
                 self._retired_workers.append(prev)
-        # Prune any retired workers that have finished
+                _ORPHAN_THREADS.add(prev)
         self._retired_workers = [
             w for w in self._retired_workers if hasattr(w, "isRunning") and w.isRunning()
         ]
@@ -2950,7 +3143,7 @@ class MainWindow(QMainWindow):
         **kwargs: Any
     ) -> Any | None:
         """Runs a heavy API task either in a QThread (GUI mode) or synchronously (mock mode)."""
-        self._retire_active_worker(timeout_ms=500)
+        self._retire_active_worker(timeout_ms=0)
         self.set_task_progress(0.0, initial_msg)
 
         if not HAS_GUI:
@@ -2974,15 +3167,21 @@ class MainWindow(QMainWindow):
         worker = BackgroundTaskWorker(task_func, *args, **kwargs)
         self._active_worker = worker
 
+        def _on_thread_done() -> None:
+            _ORPHAN_THREADS.discard(worker)
+            if hasattr(self, "_retired_workers") and worker in self._retired_workers:
+                self._retired_workers.remove(worker)
+            if hasattr(worker, "deleteLater"):
+                with contextlib.suppress(Exception):
+                    worker.deleteLater()
+
         def _on_worker_progress(pct: float, msg: str) -> None:
-            if self._active_worker is not worker or worker.is_cancelled():
+            if self._is_closing or self._active_worker is not worker or worker.is_cancelled():
                 return
             self.set_task_progress(pct, msg)
 
         def _on_worker_finished(result: Any) -> None:
-            if hasattr(self, "_retired_workers") and worker in self._retired_workers:
-                self._retired_workers.remove(worker)
-            if self._active_worker is not worker or worker.is_cancelled():
+            if self._is_closing or self._active_worker is not worker or worker.is_cancelled():
                 logger.debug("Ignored finished signal from superseded BackgroundTaskWorker")
                 return
             self._active_worker = None
@@ -2990,9 +3189,7 @@ class MainWindow(QMainWindow):
             self.set_task_finished(tr("status_ready"))
 
         def _on_worker_error(err_msg: str) -> None:
-            if hasattr(self, "_retired_workers") and worker in self._retired_workers:
-                self._retired_workers.remove(worker)
-            if self._active_worker is not worker or worker.is_cancelled():
+            if self._is_closing or self._active_worker is not worker or worker.is_cancelled():
                 logger.debug("Ignored error signal from superseded BackgroundTaskWorker: %s", err_msg)
                 return
             self._active_worker = None
@@ -3003,8 +3200,10 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, tr("error_spec_title"), err_msg)
 
         worker.progress.connect(_on_worker_progress)
-        worker.finished.connect(_on_worker_finished)
+        worker.result_ready.connect(_on_worker_finished)
         worker.error.connect(_on_worker_error)
+        if hasattr(worker, "finished"):
+            worker.finished.connect(_on_thread_done)
         worker.start()
         return worker
 
@@ -3083,11 +3282,49 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
+        file_size_mb = os.path.getsize(path) / (1024.0 * 1024.0) if os.path.exists(path) else 0.0
+        if file_size_mb >= 25.0:
+            pvc_mode = self.current_pvc_support
+
+            def _stream_task(progress_callback=None):
+                return AnalysisAPI.analyze_stream(
+                    path,
+                    lead="auto",
+                    progress_callback=progress_callback,
+                    pvc_support=pvc_mode,
+                )
+
+            def _on_stream_done(results):
+                self._beat_overrides.clear()
+                self.multi_lead_signals.clear()
+                self.analysis_results = results
+                self.fs = float(results.get("fs", 500.0))
+                self.current_metadata = dict(results.get("metadata") or {})
+                self.current_filename = os.path.basename(path)
+                if hasattr(self, "lbl_file_badge"):
+                    self.lbl_file_badge.setText(self.current_filename)
+                clean = results.get("clean_signal")
+                self.signal_data = clean
+                self.time_data = np.arange(len(clean)) / self.fs if clean is not None and self.fs > 0 else None
+                self.current_lead_name = "Stream (Auto)"
+                self.annotation_manager = results.get("annotations")
+                if self.time_data is not None and clean is not None and hasattr(self, "ecg_plot"):
+                    r_pks = np.asarray(results.get("r_peaks", []), dtype=np.int64)
+                    r_pks_vis = r_pks[r_pks < len(clean)]
+                    self.ecg_plot.display_signal(self.time_data, clean, r_pks_vis)
+                self._update_cards_and_tables()
+
+            self._run_background_task(_stream_task, _on_stream_done, initial_msg=tr("status_loading"))
+            return
+
         def _task(progress_callback=None):
             return StudyAPI.load_study_dataset(path, progress_callback=progress_callback)
 
         def _on_done(dataset):
             signals, fs, meta = dataset
+            if not signals or not (np.isfinite(fs) and fs > 0):
+                QMessageBox.warning(self, tr("warning_title"), tr("warn_signal_missing"))
+                return
             self.multi_lead_signals = signals
             self.fs = fs
             self.current_metadata = meta or {}
@@ -3206,6 +3443,8 @@ class MainWindow(QMainWindow):
 
         meta_snap = dict(self.current_metadata) if self.current_metadata else {}
 
+        pvc_mode = self.current_pvc_support
+
         def _task(progress_callback=None):
             return AnalysisAPI.analyze_signal(
                 sig,
@@ -3214,6 +3453,7 @@ class MainWindow(QMainWindow):
                 progress_callback=progress_callback,
                 multi_lead_signals=multi_sigs,
                 metadata=meta_snap,
+                pvc_support=pvc_mode,
             )
 
         def _on_done(results):
@@ -3540,29 +3780,11 @@ class MainWindow(QMainWindow):
 
         self.lbl_adv_total.setText(tr("adv_total_cycles", count=summary['total_beats']))
 
-        # Populate Beat Table (8 documented columns: Beat #, Time, Class, Pattern, RR, HR, QT, QTc)
-        self.beat_table.setRowCount(len(beats))
-        for row, b in enumerate(beats):
-            self.beat_table.setItem(row, 0, QTableWidgetItem(str(b["beat_index"] + 1)))
-            self.beat_table.setItem(row, 1, QTableWidgetItem(f"{b['time_sec']:.2f}"))
-
-            b_class = b.get("beat_class", "N")
-            class_item = QTableWidgetItem(b_class)
-            class_item.setForeground(QColor(_BEAT_CLASS_COLORS.get(b_class, "#94a3b8")))
-            self.beat_table.setItem(row, 2, class_item)
-
-            pattern_str = str(b.get("rhythm_pattern", "NSR"))
-            self.beat_table.setItem(row, 3, QTableWidgetItem(pattern_str))
-
-            rr_ms_val = float(b.get("rr_sec", 0.0)) * 1000.0
-            self.beat_table.setItem(row, 4, QTableWidgetItem(f"{rr_ms_val:.0f}" if rr_ms_val > 0 else "--"))
-
-            hr_val = float(b.get("hr_bpm", 0.0))
-            self.beat_table.setItem(row, 5, QTableWidgetItem(f"{hr_val:.1f}" if np.isfinite(hr_val) and hr_val > 0 else "--"))
-
-            self.beat_table.setItem(row, 6, QTableWidgetItem(f"{b['qt_ms']:.0f}"))
-            qtc_b_val = (b.get("qtc") or {}).get("bazett_ms")
-            self.beat_table.setItem(row, 7, QTableWidgetItem(f"{qtc_b_val:.0f}" if qtc_b_val is not None else "--"))
+        # Populate Virtual Beat Table (O(1) memory for 100k+ Holter beats)
+        if hasattr(self.beat_table, "set_beats"):
+            self.beat_table.set_beats(beats, self._beat_overrides)
+        else:
+            self.beat_table.setRowCount(len(beats))
 
         # Populate Events Diary
         self.events_table.setRowCount(len(events))
@@ -3618,10 +3840,18 @@ class MainWindow(QMainWindow):
         self._update_qtrr_visualization()
 
     def set_t_end_method(self, method_id: str) -> None:
-        """Sets T-wave offset delineation algorithm ('hybrid', 'tangent', 'zhang_area', 'threshold') and re-runs pipeline."""
-        if method_id not in ("hybrid", "tangent", "zhang_area", "threshold"):
+        """Sets T-wave offset delineation algorithm ('hybrid', 'tangent', 'zhang_area', 'threshold', 'phasor') and re-runs pipeline."""
+        if method_id not in ("hybrid", "tangent", "zhang_area", "threshold", "phasor"):
             return
         self.current_t_end_method = method_id
+        if self.signal_data is not None and len(self.signal_data) > 0:
+            self._run_pipeline_and_display()
+
+    def set_pvc_support(self, pvc_support: str) -> None:
+        """Updates Stage 2 PVC-support plugin mode ('none' or 'gbdt') and re-runs active study analysis."""
+        if pvc_support == self.current_pvc_support:
+            return
+        self.current_pvc_support = pvc_support
         if self.signal_data is not None and len(self.signal_data) > 0:
             self._run_pipeline_and_display()
 
@@ -3805,6 +4035,8 @@ class MainWindow(QMainWindow):
             if key_code == getattr(Qt.Key, f"Key_{code}", None):
                 self.reclassify_active_beat(code)
                 return
+        if hasattr(super(), "keyPressEvent"):
+            super().keyPressEvent(event)
 
     def _select_beat(self, index: int) -> None:
         if not self.analysis_results or index < 0 or index >= len(self.analysis_results["beats"]):
@@ -3922,8 +4154,10 @@ class MainWindow(QMainWindow):
         self.lbl_cal_qt.setText(f"{qt_ms:.0f} ms")
         if hasattr(self, "lbl_cal_rr"):
             self.lbl_cal_rr.setText(f"{rr_val * 1000.0:.0f} ms")
-        self.lbl_cal_bazett.setText(f"{qtc['bazett_ms']:.0f} ms")
-        self.lbl_cal_fridericia.setText(f"{qtc['fridericia_ms']:.0f} ms")
+        baz_ms = qtc.get("bazett_ms")
+        frid_ms = qtc.get("fridericia_ms")
+        self.lbl_cal_bazett.setText(f"{baz_ms:.0f} ms" if baz_ms is not None else "-- ms")
+        self.lbl_cal_fridericia.setText(f"{frid_ms:.0f} ms" if frid_ms is not None else "-- ms")
 
         if self.analysis_results and "beats" in self.analysis_results:
             beats = self.analysis_results["beats"]
@@ -3972,10 +4206,15 @@ class MainWindow(QMainWindow):
                         )
                     )
 
-                self.beat_table.setItem(self.current_beat_index, 6, QTableWidgetItem(f"{qt_ms:.0f}"))
-                self.beat_table.setItem(self.current_beat_index, 7, QTableWidgetItem(f"{qtc['bazett_ms']:.0f}"))
-                mean_qtc_b = new_sum.get("mean_qtc_bazett_ms", qtc["bazett_ms"])
-                self.card_qtc.val_lbl.setText(f"{mean_qtc_b:.0f} ms")
+                self._beat_overrides[self.current_beat_index] = {
+                    **self._beat_overrides.get(self.current_beat_index, {}),
+                    "qt_ms": float(qt_ms),
+                    "qtc": qtc,
+                }
+                if hasattr(self.beat_table, "notify_row_changed"):
+                    self.beat_table.notify_row_changed(self.current_beat_index)
+                mean_qtc_b = new_sum.get("mean_qtc_bazett_ms", baz_ms or 0.0)
+                self.card_qtc.val_lbl.setText(f"{mean_qtc_b:.0f} ms" if mean_qtc_b > 0 else "-- ms")
 
     def _export_pecg_dialog(self) -> None:
         if self.signal_data is None:
@@ -4010,7 +4249,8 @@ class MainWindow(QMainWindow):
 
         if self.multi_lead_signals:
             lead_names = list(self.multi_lead_signals.keys())
-            lead_matrix = np.array([self.multi_lead_signals[k] for k in lead_names])
+            min_len = min(len(self.multi_lead_signals[k]) for k in lead_names)
+            lead_matrix = np.vstack([np.asarray(self.multi_lead_signals[k][:min_len], dtype=np.float32) for k in lead_names])
         else:
             lead_names = [self.current_lead_name]
             lead_matrix = self.signal_data
@@ -4365,7 +4605,12 @@ class MainWindow(QMainWindow):
         if not path:
             return
 
-        results_snap = dict(self.analysis_results)
+        results_snap = {}
+        for _rk, _rv in self.analysis_results.items():
+            if _rk in ("clean_signal", "r_peaks") or not isinstance(_rv, (dict, list)):
+                results_snap[_rk] = _rv
+            else:
+                results_snap[_rk] = copy.deepcopy(_rv)
         meta_snap = dict(self.current_metadata) if self.current_metadata else {}
         fs_snap = float(self.fs)
         lead_snap = str(self.current_lead_name)
@@ -4391,11 +4636,14 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: Any) -> None:
         """Safely clean up any active or retired background worker threads before window destruction."""
+        self._is_closing = True
         self._retire_active_worker(timeout_ms=2000)
         for retired in list(getattr(self, "_retired_workers", [])):
             if hasattr(retired, "isRunning") and retired.isRunning():
                 retired.quit()
                 retired.wait(1000)
+                if retired.isRunning():
+                    _ORPHAN_THREADS.add(retired)
         if hasattr(self, "_retired_workers"):
             self._retired_workers.clear()
         if hasattr(super(), "closeEvent"):

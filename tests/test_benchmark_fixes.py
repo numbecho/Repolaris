@@ -1096,3 +1096,154 @@ def test_v0916_duplicate_lead_names_disambiguated_in_auto_stream(monkeypatch) ->
     pipeline.analyze_ecg_stream(multi, fs=fs, chunk_duration_sec=60.0, overlap_sec=2.0, lead="auto")
     assert seen_rank_keys and seen_rank_keys[0] == ["ECG_1", "ECG_2"]
     assert selected_leads == [1]
+
+
+def test_m2_lever_e_vetoes_single_lead_burst_and_spares_dead_secondary() -> None:
+    """Lever E: Unconfirmed single-lead rapid artifacts are vetoed when secondary lead is alive; dead secondary bypasses."""
+    from repolaris.detection.qrs import detect_r_peaks
+
+    fs = 250.0
+    n = int(12.0 * fs)
+    t = np.arange(n, dtype=np.float64) / fs
+    true_secs = [0.8 + 0.8 * k for k in range(13)]
+    clean_both = np.zeros(n, dtype=np.float64)
+    for ts in true_secs:
+        clean_both += 1.2 * np.exp(-0.5 * ((t - ts) / 0.010) ** 2)
+
+    # Inject single-lead rapid (+260 ms) steep artifact spikes onto primary lead ONLY
+    pri_art = clean_both.copy()
+    for ts in true_secs[2:10]:
+        pri_art += 0.9 * np.exp(-0.5 * ((t - (ts + 0.260)) / 0.009) ** 2)
+
+    pks_single = detect_r_peaks(pri_art, fs=fs)
+    pks_confirmed = detect_r_peaks(pri_art, fs=fs, secondary_signal=clean_both)
+    assert len(pks_single) >= len(true_secs) + 5
+    assert abs(len(pks_confirmed) - len(true_secs)) <= 1
+
+    # Dead/flatlined secondary lead must cleanly bypass veto even under active P2 trigger (hf_ratios=0.50)
+    hf_noisy = np.full(6, 0.50, dtype=np.float32)
+    dead_sec = np.zeros(n, dtype=np.float64)
+    shifted_alive_sec = np.roll(clean_both, int(0.40 * fs))
+    pks_dead_sec = detect_r_peaks(clean_both, fs=fs, hf_ratios=hf_noisy, secondary_signal=dead_sec)
+    pks_shifted_sec = detect_r_peaks(clean_both, fs=fs, hf_ratios=hf_noisy, secondary_signal=shifted_alive_sec)
+    assert len(pks_dead_sec) == len(true_secs)
+    assert len(pks_shifted_sec) < len(true_secs) // 2
+    # Dead secondary on artifact trace behaves identically to single-lead fallback
+    np.testing.assert_array_equal(detect_r_peaks(pri_art, fs=fs, secondary_signal=dead_sec), pks_single)
+
+
+def test_m2_lever_e_preserves_220bpm_wide_vt_and_2000hz_low_amp_and_pvc() -> None:
+    """Lever E: Non-vacuous preservation of 220 bpm VT (B1), 2000 Hz 0.08 mV ECG (H1), and coupled PVC."""
+    from repolaris.detection.qrs import detect_r_peaks
+
+    # 1. Sustained 220 bpm wide-QRS VT (sigma = 22 ms, RR = 272 ms) with alive narrower secondary (s_kurt >= 1.5)
+    fs = 250.0
+    n = int(10.0 * fs)
+    t = np.arange(n, dtype=np.float64) / fs
+    vt_times = [0.5 + 0.272 * k for k in range(32)]
+    vt_sig = np.zeros(n, dtype=np.float64)
+    vt_sec_alive = np.zeros(n, dtype=np.float64)
+    for ts in vt_times:
+        vt_sig += 1.1 * np.exp(-0.5 * ((t - ts) / 0.022) ** 2)
+        vt_sec_alive += 0.9 * np.exp(-0.5 * ((t - ts) / 0.011) ** 2)
+    vt_pks_matched = detect_r_peaks(vt_sig, fs=fs, secondary_signal=vt_sec_alive)
+    vt_pks_shifted = detect_r_peaks(vt_sig, fs=fs, secondary_signal=np.roll(vt_sec_alive, int(0.136 * fs)))
+    assert len(vt_pks_matched) >= len(vt_times) - 2
+    assert len(vt_pks_shifted) < len(vt_times) // 2
+
+    # 2. High-fs (2000 Hz) low-amplitude (0.08 mV) ECG with rapid lower-amp beat (+300 ms, 0.055 mV -> rapid_suspicious)
+    fs_hi = 2000.0
+    n_hi = int(8.0 * fs_hi)
+    t_hi = np.arange(n_hi, dtype=np.float64) / fs_hi
+    hi_times = [0.8, 1.6, 2.4, 3.2, 3.50, 4.4, 5.2, 6.0, 6.8]
+    hi_sig = np.zeros(n_hi, dtype=np.float64)
+    hi_sec_no_rapid = np.zeros(n_hi, dtype=np.float64)
+    for i, ts in enumerate(hi_times):
+        amp_hi = 0.055 if i == 4 else 0.08
+        hi_sig += amp_hi * np.exp(-0.5 * ((t_hi - ts) / 0.012) ** 2)
+        if i != 4:
+            hi_sec_no_rapid += 0.08 * np.exp(-0.5 * ((t_hi - ts) / 0.012) ** 2)
+    hi_pks_matched = detect_r_peaks(hi_sig, fs=fs_hi, secondary_signal=hi_sig)
+    hi_pks_unmatched = detect_r_peaks(hi_sig, fs=fs_hi, secondary_signal=hi_sec_no_rapid)
+    hi_rapid_sample = int(round(3.50 * fs_hi))
+    assert len(hi_pks_matched) >= len(hi_times) - 1
+    assert any(abs(int(p) - hi_rapid_sample) <= int(0.05 * fs_hi) for p in hi_pks_matched)
+    assert not any(abs(int(p) - hi_rapid_sample) <= int(0.05 * fs_hi) for p in hi_pks_unmatched)
+
+    # 3. Closely coupled lower-amplitude PVC (+310 ms, <80% R amp -> rapid_suspicious=True) preserved when confirmed
+    pvc_times = [0.8, 1.6, 2.4, 3.2, 3.51, 4.6, 5.4, 6.2, 7.0, 7.8]
+    pvc_sig = np.zeros(n, dtype=np.float64)
+    pvc_sec_no_pvc = np.zeros(n, dtype=np.float64)
+    for i, ts in enumerate(pvc_times):
+        sig_w = 0.011 if i == 4 else 0.010
+        amp_w = 0.88 if i == 4 else 1.2
+        pvc_sig += amp_w * np.exp(-0.5 * ((t - ts) / sig_w) ** 2)
+        if i != 4:
+            pvc_sec_no_pvc += 0.9 * np.exp(-0.5 * ((t - ts) / 0.010) ** 2)
+    pvc_pks_single = detect_r_peaks(pvc_sig, fs=fs)
+    pvc_pks_matched = detect_r_peaks(pvc_sig, fs=fs, secondary_signal=0.7 * pvc_sig)
+    pvc_pks_unmatched = detect_r_peaks(pvc_sig, fs=fs, secondary_signal=pvc_sec_no_pvc)
+    pvc_sample = int(round(3.51 * fs))
+    assert any(abs(int(p) - pvc_sample) <= int(0.05 * fs) for p in pvc_pks_single)
+    assert any(abs(int(p) - pvc_sample) <= int(0.05 * fs) for p in pvc_pks_matched)
+    assert not any(abs(int(p) - pvc_sample) <= int(0.05 * fs) for p in pvc_pks_unmatched)
+
+
+def test_m2_lever_e_multilead_analyze_ecg_and_stream_parity(monkeypatch) -> None:
+    """Lever E: 2–3 lead analyze_ecg (incl. float32/float64 primary match), stream forwarding, and 1-lead fallback."""
+    from repolaris.detection import pipeline
+    from repolaris.detection.pipeline import _select_secondary_lead_name, analyze_ecg, analyze_ecg_stream
+    from repolaris.utils.signal import generate_synthetic_ecg
+
+    fs = 250.0
+    _, base, true_r = generate_synthetic_ecg(duration_sec=16.0, fs=fs, heart_rate_bpm=72.0)
+    # Single-lead fallback unchanged
+    res_1d = analyze_ecg(base, fs=fs)
+    assert abs(len(res_1d["r_peaks"]) - len(true_r)) <= 1
+
+    # 2-lead analyze_ecg with auto_select_lead=False & True and single-lead artifact (<80% R amp) on Lead 1
+    t = np.arange(len(base), dtype=np.float64) / fs
+    noisy = base.copy()
+    for rp in true_r[2:-2]:
+        art_t = (rp / fs) + 0.250
+        noisy += 0.65 * np.exp(-0.5 * ((t - art_t) / 0.008) ** 2)
+
+    # Mixed float32 primary vs float64 multi_lead_signals must NOT self-confirm Lead 1 (Goldfish MEDIUM-1)
+    res_no_auto_f32 = analyze_ecg(
+        noisy.astype(np.float32),
+        fs=fs,
+        multi_lead_signals={"L0": base, "L1": noisy},
+        auto_select_lead=False,
+    )
+    assert abs(len(res_no_auto_f32["r_peaks"]) - len(true_r)) <= 2
+
+    # 3-lead _select_secondary_lead_name precedence & partial SQI dict safety + 3-lead analyze_ecg
+    assert (
+        _select_secondary_lead_name(
+            ["I", "II", "V1"],
+            "I",
+            {"I": {"verdict": "EXCELLENT"}, "II": {"passed_absolute_gate": False, "voting_index": 6.0}, "V1": {"passed_absolute_gate": True, "voting_index": 2.0}},
+        )
+        == "V1"
+    )
+    res_3lead = analyze_ecg(
+        noisy,
+        fs=fs,
+        multi_lead_signals={"L0": noisy, "L1": np.zeros_like(base), "L2": base},
+        auto_select_lead=False,
+    )
+    assert abs(len(res_3lead["r_peaks"]) - len(true_r)) <= 2
+
+    # Positively verify analyze_ecg_stream forwards non-None secondary_clean_signal into analyze_ecg
+    seen_sec: list[bool] = []
+    orig_analyze = pipeline.analyze_ecg
+
+    def spy_analyze(sig_1d, *args, **kwargs):
+        seen_sec.append(kwargs.get("secondary_clean_signal") is not None)
+        return orig_analyze(sig_1d, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "analyze_ecg", spy_analyze)
+    mat = np.vstack([noisy, base]).astype(np.float32)
+    res_stream = analyze_ecg_stream(mat, fs=fs, lead="auto", chunk_duration_sec=8.0, overlap_sec=2.0)
+    assert seen_sec and all(seen_sec)
+    assert abs(len(res_stream["r_peaks"]) - len(true_r)) <= 2

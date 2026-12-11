@@ -26,3 +26,7 @@ Tracks all Milestone 2 isolated single-lever ablations (Stage B, Tier 2 3-DB sub
 | lever | commit | sddb_+P | ltafdb_+P | edb_+P | gross_Se | gross_+P | peak_rss_mb | verdict |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
 | `stage_a_baseline` (3-DB read-only, WFDB beats) | `f923afe` | 97.439% | 98.465% | 98.938% | 99.504% | 98.415% | 334.06 | STAGE_A_BASELINE |
+| `lever_a_prelpf_sqi` (Tier 2.5 `1.5x` + hard lead-off) | `c0349f1+wt` | 97.443% | 98.575% | 98.941% | 99.447% | 98.509% | 264.89 | REVERT (`1.65:1` < `3:1`; `+0.094pp +P` / `-0.057pp Se`) |
+| `lever_e_sec_lead` (chunk secondary-lead confirmation `P2` + `s_kurt>=1.5`) | `c0349f1+wt` | 98.506% | 99.249% | 98.938% | 99.530% | 99.166% | 195.60 | **KEEP (`INF` Pareto dominant; `+0.751pp +P`, `+0.026pp Se`, `-80,179 FP / -2,780 FN`)** |
+
+> **Lever E Coverage Note:** In Tier 2 (`stream_threshold_mb=12.0 MB`), `edb` (`0/90` streamed, all ~5.2 MB) ran single-lead for apples-to-apples baseline parity (remaining at `98.938%`), while `sddb` (`10/12` streamed) jumped `+1.067 pp` (`97.439% -> 98.506%`, `-9,341 FP / -284 FN`) and `ltafdb` (`82/83` streamed) jumped `+0.784 pp` (`98.465% -> 99.249%`, `-70,838 FP / -2,496 FN`). Production `analyze_ecg(..., multi_lead_signals=leads)` also supports Lever E on 2–5 lead `< 12 MB` recordings.

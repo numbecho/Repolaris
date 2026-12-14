@@ -80,7 +80,7 @@ def _render_page1_summary(
     )
     import repolaris as _repolaris
 
-    REPOLARIS_VERSION = getattr(_repolaris, "__version__", "1.0.1")
+    REPOLARIS_VERSION = getattr(_repolaris, "__version__", "1.1.0")
     gen_ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
     ax_hdr.text(
         0.0,

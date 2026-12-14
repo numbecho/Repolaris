@@ -2686,7 +2686,7 @@ class MainWindow(QMainWindow):
     def _show_about_dialog(self) -> None:
         """Displays About dialog with brand, credits, release version, and electrophysiology compliance."""
         import repolaris as _repolaris
-        QMessageBox.about(self, tr("about_title"), tr("about_text", version=getattr(_repolaris, "__version__", "1.0.1")))
+        QMessageBox.about(self, tr("about_title"), tr("about_text", version=getattr(_repolaris, "__version__", "1.1.0")))
 
     def _show_help_dialog(self) -> None:
         """Displays clinical reference and keyboard shortcuts help dialog."""

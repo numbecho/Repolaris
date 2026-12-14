@@ -54,8 +54,9 @@ The workstation provides three menus:
   * **Calipers (`Ctrl+K`):** Checkable toggle action that shows or hides draggable caliper lines and the bottom caliper HUD strip.
 * **Help:**
   * **Documentation (Wiki)... (`F1`):** Opens `https://github.com/numbecho/repolaris/wiki` and displays the local keyboard shortcuts and help dialog.
+  * **Report a Bug...:** Opens a PHI-safe diagnostic and crash-report dialog (also shown automatically on startup after an unexpected crash captured by `faulthandler`) to copy sanitized diagnostics or open a GitHub issue.
   * **License:** Displays the Apache-2.0 open-source license text.
-  * **About Repolaris:** Displays the application version (`1.0.1`), electrophysiology references (AHA/ACC/HRS, FDA E14, AAMI EC57), and release metadata.
+  * **About Repolaris:** Displays the application version (`1.1.0`), electrophysiology references (AHA/ACC/HRS, FDA E14, AAMI EC57), and release metadata.
 
 ### 3.1 Dynamic Multi-Lead Dropdown & Lead Switching
 * Located in the top toolbar next to the file action buttons.

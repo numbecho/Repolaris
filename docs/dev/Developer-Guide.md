@@ -96,17 +96,17 @@ All new code must include static type annotations:
 
 ## 6. Automated Testing
 
-All pull requests must pass the complete **229-test** pytest verification suite and Ruff checks:
+All pull requests must pass the complete **237-test** pytest verification suite and Ruff checks:
 
 ```bash
-# Recommended: Full pytest suite (229 tests, headless-safe)
+# Recommended: Full pytest suite (237 tests, headless-safe)
 QT_QPA_PLATFORM=offscreen uv run pytest -v
 
 # Run dedicated uv & ruff tooling verification suite
 QT_QPA_PLATFORM=offscreen uv run pytest tests/test_tooling_uv_ruff.py -v
 ```
 
-*(Note: `python3 -m unittest discover tests` only executes the 137 `unittest.TestCase` methods and skips 92 pytest-native tests.)*
+*(Note: `python3 -m unittest discover tests` only executes `unittest.TestCase` methods and skips pytest-native tests; use `pytest` for full verification.)*
 
 ### Adding New Test Cases
 Place unit tests in `tests/test_*.py`. Use synthetic ECG generators (`repolaris.utils.signal.generate_synthetic_ecg` or `StudyAPI.generate_demo_study`) to create reproducible test fixtures with known heart rates and QT durations.

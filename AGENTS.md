@@ -13,7 +13,7 @@ Use [`uv`](https://astral.sh/uv) with the locked environment (`.python-version` 
 # Sync all extras and dev tools from uv.lock
 uv sync --locked --all-extras --dev
 
-# Full headless test suite (229 pytest tests)
+# Full headless test suite (237 pytest tests)
 QT_QPA_PLATFORM=offscreen uv run pytest -q
 
 # Targeted test run

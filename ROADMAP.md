@@ -6,7 +6,11 @@ This document tracks architectural milestones, clinical electrophysiology module
 
 ## Completed Milestones
 
-### v1.0.1 — Security Hardening, Virtual GUI, Performance & Packaging Release (Current Release)
+### v1.1.0 — H2 QRS +P Release Gate (>= 99.0%) & PHI-Safe Crash Reporting (Current Release)
+- **[IMPLEMENTED] Chunk-Level Secondary-Lead Confirmation (`qrs.py`, `pipeline.py`, `docs/benchmarks/m2_qrs_ablation_log.md`)**: Added `fs`-invariant `60 ms` `(mV/s)^2` secondary-lead confirmation with per-2 s kurtosis/SNR health gating inside existing 300 s streaming chunks and 2–5 lead `analyze_ecg()`, lifting Tier 3 419-record AAMI EC57 performance to **99.552% Gross Se** (`+0.132 pp`) and **99.214% Gross +P** (`+0.758 pp`, clearing the `>= 99.0%` H2 release gate) with **220.75 MB** peak post-GC RSS (`203.99 MB` streaming) and `0` crashes.
+- **[IMPLEMENTED] PHI-Safe Crash Dialog & `faulthandler` Recovery (`app.py`, `utils/crash_reporting.py`, `i18n.py`)**: Added localized PHI-safe crash reporting dialog, startup `faulthandler` native-crash recovery, and `Help → Report a Bug` GitHub workflow across all 5 locales (**237 passing pytest tests**).
+
+### v1.0.1 — Security Hardening, Virtual GUI, Performance & Packaging Release
 - **[IMPLEMENTED] Virtual GUI & Automatic Holter Streaming (`app.py`, `i18n.py`)**: Replaced O(N) beat table population with O(1) `BeatTableView`/`BeatTableModel`, added automatic out-of-core GUI streaming (`>= 25 MB`) with PyQtGraph downsampling, and exposed Stage 2 `pvc_support` in `SettingsDialog` across all 5 locales.
 - **[IMPLEMENTED] Hot-Path Detection Performance (`qrs.py`, `t_morphology.py`)**: Replaced small-buffer NumPy dispatches with Python `statistics.median`/`dot`/`mean` and vectorized T-wave peak scans (~22% faster with exact output parity).
 - **[IMPLEMENTED] Security Hardening & CI CVE Gating (`hl7_reader.py`, `e3c_reader.py`, `plugins/base.py`, `build-artifacts.yml`)**: Hardened XML, ZIP, and weights loaders against DTD/entity expansion, ZIP bombs, and FIFO deadlocks; raised `pydicom>=3.0.2` and `PySide6>=6.12.0` (`macOS 14.0+`); added `pip-audit` CI gating `briefcase-release` (**229 passing pytest tests**).
@@ -116,6 +120,6 @@ This document tracks architectural milestones, clinical electrophysiology module
 - **[IMPLEMENTED] Mutually Exclusive PVC Support Plugin Hook & Default Hamilton Mode (`src/repolaris/plugins/`, `detection/hamilton_classifier.py`)**: Extended `PluginRegistry` with `@register_pvc_support(name)` (thread-safe, fault-isolated, per-recording `reset()` lifecycle, **strictly single-select / mutually exclusive** at runtime via `pvc_support: str = "none"` or `"gbdt"`), backed by a shared `BeatContext` + 2-second local SQI veto inside `HamiltonBeatClassifier`.
 - **[IMPLEMENTED] Compiled Shallow GBDT (`"gbdt"`, `src/repolaris/plugins/gbdt.py`, `src/repolaris/weights/gbdt_weights.cbor`)**: Pure-NumPy shallow gradient-boosted trees calibrated across 5 PhysioNet databases (`mitdb`, `incartdb`, `edb`, `ltafdb`, `sddb`), achieving **96.001% aggregate V-class +P** across 419 records in 7 EC57 databases (experimental `"lda"` and `"vsa"` baselines pruned prior to v1.0.0).
 
-### v1.0.0–v1.0.1 (Current Release) — Production LTS Freeze & Multi-Database Validation
+### v1.0.0–v1.1.0 (Current Release) — Production LTS Freeze & Multi-Database Validation
 - **[IMPLEMENTED] Production LTS API Freeze**: Frozen long-term support public API (`StudyAPI`, `AnalysisAPI`, `ExportAPI`, `BatchAPI`, `PluginRegistry`) and v1.0.0 release documentation.
 - **Physician-in-the-Loop Real-World Pilot**: Ongoing clinical workstation review on de-identified patient recordings (`.pecg` audit logs, manual caliper overrides, arrhythmia reclassification, and printable PDF report evaluation).

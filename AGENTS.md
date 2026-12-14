@@ -39,7 +39,7 @@ uvx pip-audit -r /tmp/req.txt --no-deps
 
 ## Architecture & Clinical Invariants
 - **Strict Typing:** All new modules must use `from __future__ import annotations` and PEP 585/604 unions (`X | None`, `list[...]`).
-- **AAMI EC57 Quality Gates:** Do not regress H1 QRS Se (`>= 99.0%`), H3 V-class `+P` (`>= 95.0%`), H4 streaming peak RSS (`<= 512 MB`), or H5 crashes (`0`).
+- **AAMI EC57 Quality Gates:** Do not regress H1 QRS Se (`>= 99.0%`), H2 QRS `+P` (`>= 99.0%`), H3 V-class `+P` (`>= 95.0%`), H4 streaming peak RSS (`<= 512 MB`), or H5 crashes (`0`).
 - **Streaming Parity:** Changes to `analyze_ecg()` must preserve schema and behavior parity with `analyze_ecg_stream()`.
 - **GUI Performance & Threading:** Keep `BeatTableView` virtual (`QAbstractTableModel`) and never emit `QThread.finished` for payload signals (use `BackgroundTaskWorker.result_ready`).
 - **Generated UI Code:** Never hand-edit `src/repolaris/resources/ui_app.py`; edit `app.ui` and run `uv run python -m repolaris.resources.compile_ui`.

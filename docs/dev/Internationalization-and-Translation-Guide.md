@@ -35,14 +35,14 @@ The internationalization engine resides in `src/repolaris/i18n.py`:
 
 ```
 src/repolaris/
-├── i18n.py                   # Central translation dictionary (275 keys) and locale helpers
+├── i18n.py                   # Central translation dictionary (288 keys) and locale helpers
 ├── app.py                    # GUI workstation importing tr(), set_locale()
 ```
 
 ### Key Components
 
 * **`SUPPORTED_LANGUAGES`:** `dict[str, str]` mapping ISO 639-1 language codes (`"en"`, `"es"`, `"fr"`, `"de"`, `"pt"`) to their native display names.
-* **`TRANSLATIONS`:** Nested dictionary mapping language codes to key-value string pairs. At module load time, `src/repolaris/i18n.py` merges **107 additional keys** (out of 275 total keys) into `TRANSLATIONS` from six overlay dictionaries: `_EXTRA_QTRR_TRANSLATIONS` (21), `_EXTRA_UI_AUDIT_TRANSLATIONS` (36), `_EXTRA_V080_TRANSLATIONS` (21), `_EXTRA_V090_TRANSLATIONS` (19), `_EXTRA_V090_PHASE2_TRANSLATIONS` (8), and `_EXTRA_V096_TRANSLATIONS` (2).
+* **`TRANSLATIONS`:** Nested dictionary mapping language codes to key-value string pairs. At module load time, `src/repolaris/i18n.py` merges **110 additional keys** (out of 288 total keys) into `TRANSLATIONS` from six overlay dictionaries: `_EXTRA_QTRR_TRANSLATIONS` (24), `_EXTRA_UI_AUDIT_TRANSLATIONS` (36), `_EXTRA_V080_TRANSLATIONS` (21), `_EXTRA_V090_TRANSLATIONS` (19), `_EXTRA_V090_PHASE2_TRANSLATIONS` (8), and `_EXTRA_V096_TRANSLATIONS` (2).
 * **`tr(key, **kwargs)`:** Looks up the translated string for the active locale, automatically falling back to the English baseline if a key is missing.
 * **`set_locale(locale)` / `get_current_locale()` / `get_supported_locales()`:** Public helpers to switch and inspect active or available locales.
 
@@ -82,7 +82,7 @@ SUPPORTED_LANGUAGES: dict[str, str] = {
 
 ### Step 2: Add Base & Overlay Translation Entries
 
-Copy the `TRANSLATIONS["en"]` dictionary block under your new language code (e.g., `"it"`), **and** add matching entries for your language code in all six `_EXTRA_*_TRANSLATIONS` overlay dictionaries in `src/repolaris/i18n.py` (275 keys total). Translate all values while **preserving exact dictionary keys and `{placeholder}` tokens**:
+Copy the `TRANSLATIONS["en"]` dictionary block under your new language code (e.g., `"it"`), **and** add matching entries for your language code in all six `_EXTRA_*_TRANSLATIONS` overlay dictionaries in `src/repolaris/i18n.py` (288 keys total). Translate all values while **preserving exact dictionary keys and `{placeholder}` tokens**:
 
 ```python
 TRANSLATIONS["it"] = {
@@ -112,7 +112,7 @@ Add your new language code to the parity check tuple in `tests/test_i18n.py` (`t
 uv run pytest tests/test_i18n.py -v
 ```
 
-If any of the 275 keys is missing, the test output will list the exact missing keys so you can fill them in.
+If any of the 288 keys is missing, the test output will list the exact missing keys so you can fill them in.
 
 ---
 

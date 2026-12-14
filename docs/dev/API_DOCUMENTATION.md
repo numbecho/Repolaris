@@ -21,6 +21,7 @@ src/repolaris/
 │   ├── batch.py              # BatchAPI: headless multi-file cohort CSV/JSON processor
 │   └── export.py             # ExportAPI: de-identified .pecg study packaging and clinical PDF reports
 ├── utils/
+│   ├── crash_reporting.py    # PHI-safe crash/bug diagnostics and faulthandler dump recovery
 │   └── signal.py             # Realistic localized-Gaussian synthetic ECG generation
 ├── preprocessing/
 │   ├── filter.py             # Butterworth bandpass (0.05-45 Hz) and IIR notch filtering (Q=30)
@@ -124,8 +125,8 @@ Suppresses respiration and motion baseline wander via two-stage moving median fi
 
 ## 4. Detection & Electrophysiology (`repolaris.detection`)
 
-### `repolaris.detection.qrs.detect_r_peaks(filtered_signal, fs, refractory_ms=200.0)`
-Detects ventricular depolarization R-peaks using derivative squaring, moving-window integration, and local maximum refinement.
+### `repolaris.detection.qrs.detect_r_peaks(filtered_signal, fs, refractory_ms=200.0, *, backend="adaptive_derivative", t_wave_slope_ratio=0.60, diagnostics_out=None, hf_ratios=None, secondary_signal=None)`
+Detects ventricular depolarization R-peaks using adaptive derivative-energy squaring (or `"phasor_slope_adaptive"`), moving-window integration, T-wave slope/amplitude guarding, optional `fs`-invariant chunk-level secondary-lead confirmation (`secondary_signal`), and polarity-locked local apex refinement.
 
 ### `repolaris.detection.q_onset.detect_q_onset(signal, r_peak, fs, search_window_ms=100.0)`
 Locates the electrical onset of ventricular depolarization prior to the R-peak.
@@ -157,11 +158,11 @@ Detects sustained Atrial Fibrillation / Flutter episodes and calculates 24h burd
 Aggregates beat classifications, clinical events, and AF episodes into 1-hour Holter monitoring epochs.
 - **Returns:** `HolterTrendReport` containing `total_duration_hours`, `overall_mean_hr`, `overall_min_hr`, `overall_max_hr`, `total_pvcs`, `total_pacs`, `total_couplets`, `total_vt_runs`, `total_pauses`, `max_pause_sec`, `total_af_sec`, `overall_af_burden_pct`, and `hourly_bins` (`List[HourlyTrendBin]`).
 
-### `repolaris.detection.pipeline.analyze_ecg(raw_signal, fs=500.0, config=None, progress_callback=None, multi_lead_signals=None, lead_names=None)`
-Master diagnostic pipeline orchestrating preprocessing, two-stage SQI, fiducials, AAMI + Hamilton OSEA classification, events diary, restitution, autonomic suite, AF burden, and hourly Holter trends.
+### `repolaris.detection.pipeline.analyze_ecg(raw_signal, fs=500.0, config=None, progress_callback=None, multi_lead_signals=None, lead_names=None, metadata=None, auto_select_lead=False, ..., pvc_support="none", secondary_clean_signal=None)`
+Master diagnostic pipeline orchestrating preprocessing, two-stage SQI, fiducials (with optional 2–5 lead secondary-lead confirmation via `secondary_clean_signal` or `multi_lead_signals`, and 6+-lead consensus), AAMI + Hamilton OSEA classification (with optional Stage 2 `pvc_support="gbdt"`), events diary, restitution, autonomic suite, AF burden, and hourly Holter trends.
 
-### `repolaris.detection.pipeline.analyze_ecg_stream(signal_or_path, fs=500.0, lead="auto", chunk_duration_sec=None, overlap_sec=5.0, config=None, progress_callback=None)`
-Out-of-core chunked streaming pipeline for continuous 24h–48h Holter recordings. Processes overlapping windows, deduplicates boundary R-peaks, and aggregates study-wide `summary`, `qtvi`, `qtrr`, `hysteresis`, `hrv`, `hrt`, `af_report`, and `trends`.
+### `repolaris.detection.pipeline.analyze_ecg_stream(signal_or_path, fs=500.0, lead="auto", chunk_duration_sec=None, overlap_sec=5.0, config=None, progress_callback=None, pvc_support="none")`
+Out-of-core chunked streaming pipeline for continuous 24h–48h Holter recordings. Processes overlapping windows (forwarding conditioned sibling leads for secondary-lead confirmation in `lead="auto"` mode), deduplicates boundary R-peaks, and aggregates study-wide `summary`, `qtvi`, `qtrr`, `hysteresis`, `hrv`, `hrt`, `af_report`, and `trends`.
 
 ---
 

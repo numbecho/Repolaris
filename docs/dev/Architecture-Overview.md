@@ -68,6 +68,7 @@ src/repolaris/
 │   └── ui_app.py             # Precompiled Ui_MainWindow layout class
 │
 └── utils/                    # Shared Utilities
+    ├── crash_reporting.py    # PHI-safe crash/bug diagnostics and faulthandler dump recovery
     └── signal.py             # Realistic localized-Gaussian synthetic ECG generator
 ```
 

@@ -537,6 +537,27 @@ def _sanitize_raw_signal(raw_signal: np.ndarray) -> tuple[np.ndarray, bool]:
     return arr, is_flatline
 
 
+def _select_secondary_lead_name(
+    lead_names: Sequence[str],
+    primary_name: str,
+    per_lead_sqi: dict[str, dict[str, Any]] | None = None,
+) -> str | None:
+    """Selects the best non-primary sibling lead for secondary-lead QRS confirmation."""
+    candidates = [name for name in lead_names if name != primary_name]
+    if not candidates:
+        return None
+    if len(candidates) == 1 or not per_lead_sqi:
+        return candidates[0]
+    return max(
+        candidates,
+        key=lambda k: (
+            1 if bool(per_lead_sqi.get(k, {}).get("passed_absolute_gate", False)) else 0,
+            float(per_lead_sqi.get(k, {}).get("voting_index", -6.0)),
+            float(per_lead_sqi.get(k, {}).get("snr_db", -30.0)),
+        ),
+    )
+
+
 def analyze_ecg(
     raw_signal: np.ndarray,
     fs: float = 500.0,
@@ -551,6 +572,7 @@ def analyze_ecg(
     streaming_chunk_mode: bool = False,
     capture_snapshot_metrics: bool = True,
     pvc_support: str = "none",
+    secondary_clean_signal: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Executes the master diagnostic analysis pipeline on a raw ECG signal."""
     if config is None:
@@ -702,6 +724,39 @@ def analyze_ecg(
         else:
             r_peaks = primary_peaks
     else:
+        sec_sig_for_qrs = secondary_clean_signal
+        if (
+            sec_sig_for_qrs is None
+            and conditioned_cache is not None
+            and 2 <= len(conditioned_cache) < 6
+        ):
+            cache_keys = list(conditioned_cache.keys())
+            if qrs_lead is not None and qrs_lead in conditioned_cache:
+                primary_key = qrs_lead
+            else:
+                matched_key: str | None = None
+                if raw_lead_dict is not None:
+                    for k in cache_keys:
+                        if k in raw_lead_dict and np.array_equal(raw_lead_dict[k], raw_signal):
+                            matched_key = k
+                            break
+                    if matched_key is None:
+                        for k in cache_keys:
+                            if (
+                                k in raw_lead_dict
+                                and raw_lead_dict[k].shape == raw_signal.shape
+                                and np.allclose(raw_lead_dict[k], raw_signal, rtol=1e-5, atol=1e-6)
+                            ):
+                                matched_key = k
+                                break
+                primary_key = matched_key if matched_key is not None else cache_keys[0]
+            sec_key = _select_secondary_lead_name(
+                cache_keys,
+                primary_key,
+                lead_voting.get("per_lead") if lead_voting is not None else None,
+            )
+            if sec_key is not None:
+                sec_sig_for_qrs = conditioned_cache.get(sec_key)
         r_peaks = detect_r_peaks(
             clean_signal,
             fs,
@@ -710,6 +765,7 @@ def analyze_ecg(
             t_wave_slope_ratio=getattr(config.detection_cfg, "t_wave_slope_ratio", 0.60),
             diagnostics_out=qrs_diag if getattr(config.detection_cfg, "collect_diagnostics", False) else None,
             hf_ratios=hf_ratios,
+            secondary_signal=sec_sig_for_qrs,
         )
 
     if (
@@ -1185,6 +1241,7 @@ def analyze_ecg_stream(
             )
 
         low_quality_epoch = False
+        sec_clean_1d: np.ndarray | None = None
         if auto_lead_mode and isinstance(sig_win, np.ndarray) and sig_win.ndim == 2:
             n_ch_leads = sig_win.shape[0]
             if not lead_names_list or len(lead_names_list) != n_ch_leads:
@@ -1255,6 +1312,14 @@ def analyze_ecg_stream(
                     consec_superior_chunks = 0
 
             sig_1d = sig_win[active_lead_idx]
+            if n_ch_leads >= 2:
+                sec_name = _select_secondary_lead_name(
+                    lead_names_list,
+                    lead_names_list[active_lead_idx],
+                    chunk_vote.get("per_lead"),
+                )
+                if sec_name is not None:
+                    sec_clean_1d = cond_chunk.get(sec_name)
             del cond_chunk, raw_chunk, chunk_vote
         else:
             if isinstance(sig_win, np.ndarray) and sig_win.ndim == 2:
@@ -1296,6 +1361,7 @@ def analyze_ecg_stream(
             streaming_chunk_mode=True,
             capture_snapshot_metrics=need_snapshot,
             pvc_support=pvc_support,
+            secondary_clean_signal=sec_clean_1d,
         )
         if preview_signal is None:
             preview_signal = res_win["clean_signal"][: min(len(res_win["clean_signal"]), int(actual_fs * 30))].copy()
@@ -1376,7 +1442,7 @@ def analyze_ecg_stream(
 
                 last_r_peak = global_r
                 n_beats_total += 1
-        del res_win, sig_1d, sig_win, ch
+        del res_win, sig_1d, sec_clean_1d, sig_win, ch
 
     beat_arr = np.ascontiguousarray(beat_buf[:n_beats_total])
     del beat_buf

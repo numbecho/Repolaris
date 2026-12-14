@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Read-only QRS False-Positive Forensics Profiler (Repolaris v1.1.0 Milestone 2, Stage A).
+"""Archival Read-only QRS False-Positive Forensics Profiler (Milestone 2, Stage A — Pre-Lever E).
 
-Profiles unmatched QRS detections across PhysioNet Holter databases (`sddb`, `ltafdb`, `edb`)
-without modifying any production module under `src/repolaris/`. Uses a shadow tracer with
-per-chunk bit-exact parity assertions against `detect_r_peaks()`, memory-bounded chunked
-WFDB streaming (including Format 212 via `wfdb.rdrecord` slicing), and a lossless
-possible-FP pre-filter so peak post-GC RSS remains well below the 512 MB H4 ceiling.
+Historical Stage A forensics snapshot used to profile unmatched QRS detections on the
+pre-Lever E (`v1.0.1` / `f923afe`) single-lead detector across PhysioNet Holter databases
+(`sddb`, `ltafdb`, `edb`) without modifying `src/repolaris/`. Uses a shadow tracer matching
+the pre-Lever E single-lead `detect_r_peaks()` path (without `secondary_signal`), memory-bounded
+chunked WFDB streaming (including Format 212 via `wfdb.rdrecord` slicing), and a lossless
+possible-FP pre-filter so peak post-GC RSS stays well below the 512 MB H4 ceiling.
+
+Note: Because post-Lever E `analyze_ecg_stream(..., lead="auto")` forwards a conditioned
+secondary lead into `detect_r_peaks()`, `--verify-parity` here applies only to pre-Lever E
+(`f923afe`) single-lead streaming; use `scripts/run_qrs_ablation.py --verify-parity` for
+current post-Lever E production parity verification.
 """
 
 from __future__ import annotations
@@ -1552,13 +1558,19 @@ def _render_markdown_report(summary: dict[str, Any]) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Read-only QRS FP forensics profiler (Milestone 2 Stage A).")
-    parser.add_argument("--datasets-dir", default="/numbecho/repolaris_datasets")
+    parser = argparse.ArgumentParser(
+        description="Archival pre-Lever E QRS FP forensics profiler (Milestone 2 Stage A)."
+    )
+    parser.add_argument("--datasets-dir", default="repolaris_datasets")
     parser.add_argument("--dbs", nargs="+", default=["sddb", "ltafdb", "edb"])
     parser.add_argument("--records", nargs="*", default=None, help="Optional subset of record stems to run.")
     parser.add_argument("--stream-threshold-mb", type=float, default=12.0)
     parser.add_argument("--learning-period-sec", type=float, default=300.0)
-    parser.add_argument("--verify-parity", action="store_true", help="Assert bit-exact parity vs analyze_ecg/stream.")
+    parser.add_argument(
+        "--verify-parity",
+        action="store_true",
+        help="Archival Stage A pre-Lever E single-lead parity check (use run_qrs_ablation.py post-Lever E).",
+    )
     parser.add_argument("--fp-csv", default=None, help="Optional path to stream per-FP feature rows as CSV.")
     parser.add_argument("--out-md", default=None, help="Optional path to write Markdown forensics report.")
     parser.add_argument("--out-json", default=None, help="Optional path to write JSON summary.")

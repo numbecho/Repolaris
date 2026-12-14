@@ -1131,6 +1131,24 @@ def test_m2_lever_e_vetoes_single_lead_burst_and_spares_dead_secondary() -> None
     # Dead secondary on artifact trace behaves identically to single-lead fallback
     np.testing.assert_array_equal(detect_r_peaks(pri_art, fs=fs, secondary_signal=dead_sec), pks_single)
 
+    # Defensive edge cases: NaN/Inf in secondary_signal and length mismatch
+    sec_with_nan = clean_both.copy()
+    sec_with_nan[50:60] = np.nan
+    sec_with_nan[120] = np.inf
+    pks_nan_sec = detect_r_peaks(pri_art, fs=fs, secondary_signal=sec_with_nan)
+    assert abs(len(pks_nan_sec) - len(true_secs)) <= 1
+    np.testing.assert_array_equal(detect_r_peaks(pri_art, fs=fs, secondary_signal=clean_both[:-10]), pks_single)
+
+    # Prolonged (>3 s) arrest pause followed by confirmed escape beats must preserve escape beats
+    pause_times = [0.8, 1.6, 2.4, 6.2, 7.0, 7.8, 8.6, 9.4]
+    pause_sig = np.zeros(n, dtype=np.float64)
+    for ts in pause_times:
+        pause_sig += 1.2 * np.exp(-0.5 * ((t - ts) / 0.010) ** 2)
+    pks_pause = detect_r_peaks(pause_sig, fs=fs, secondary_signal=0.8 * pause_sig)
+    escape_sample = int(round(6.2 * fs))
+    assert any(abs(int(p) - escape_sample) <= int(0.05 * fs) for p in pks_pause)
+    assert len(pks_pause) == len(pause_times)
+
 
 def test_m2_lever_e_preserves_220bpm_wide_vt_and_2000hz_low_amp_and_pvc() -> None:
     """Lever E: Non-vacuous preservation of 220 bpm VT (B1), 2000 Hz 0.08 mV ECG (H1), and coupled PVC."""
@@ -1208,6 +1226,10 @@ def test_m2_lever_e_multilead_analyze_ecg_and_stream_parity(monkeypatch) -> None
         art_t = (rp / fs) + 0.250
         noisy += 0.65 * np.exp(-0.5 * ((t - art_t) / 0.008) ** 2)
 
+    # Non-vacuous negative control: single-lead analyze_ecg on noisy lead produces extra FPs
+    res_noisy_1d = analyze_ecg(noisy, fs=fs)
+    assert len(res_noisy_1d["r_peaks"]) >= len(true_r) + 5
+
     # Mixed float32 primary vs float64 multi_lead_signals must NOT self-confirm Lead 1 (Goldfish MEDIUM-1)
     res_no_auto_f32 = analyze_ecg(
         noisy.astype(np.float32),
@@ -1216,6 +1238,15 @@ def test_m2_lever_e_multilead_analyze_ecg_and_stream_parity(monkeypatch) -> None
         auto_select_lead=False,
     )
     assert abs(len(res_no_auto_f32["r_peaks"]) - len(true_r)) <= 2
+
+    # 2-lead analyze_ecg with auto_select_lead=True
+    res_auto_2lead = analyze_ecg(
+        noisy,
+        fs=fs,
+        multi_lead_signals={"L0": noisy, "L1": base},
+        auto_select_lead=True,
+    )
+    assert abs(len(res_auto_2lead["r_peaks"]) - len(true_r)) <= 2
 
     # 3-lead _select_secondary_lead_name precedence & partial SQI dict safety + 3-lead analyze_ecg
     assert (

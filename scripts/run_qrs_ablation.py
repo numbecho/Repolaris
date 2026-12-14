@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Bounded-memory Tier 1 (17-rec Canary) and Tier 2 (185-rec 3-DB) QRS Ablation Runner.
+"""Bounded-memory Tier 1 (17-rec Canary), Tier 2 (185-rec 3-DB), and Tier 3 (419-rec 7-DB) QRS Ablation Runner.
 
 Evaluates Repolaris QRS detection under exact Milestone 2 parity rules:
 - Standard AAMI/WFDB beat annotation symbols (`NLRBAaJSVrFejnE/fQ?`) with `.atr` -> `.qrs` fallback.
 - `evaluate_qrs_and_classification_ec57(..., match_window_ms=150.0, learning_period_sec=300.0, clip_to_ref_span=True)`.
 - `stream_threshold_mb=12.0`: Format 16 (`iter_wfdb_chunks_format16`) & Format 212 (`wfdb.rdrecord` chunked slicing)
   with exact `analyze_ecg_stream(..., lead="auto")` lead voting and `int(0.20 * fs)` dedup.
-- Tier 1 runs `incartdb/I28` (12-lead) through full `analyze_ecg(..., multi_lead_signals=leads, auto_select_lead=True)`
-  to actively gate 12-lead consensus and `auto_select_lead` cache sync.
+- Tier 1 (`incartdb/I28`) and Tier 3 (all 75 `incartdb` records) run 12-lead inputs through full
+  `analyze_ecg(..., multi_lead_signals=leads, auto_select_lead=True)` to actively gate 12-lead consensus and
+  `auto_select_lead` cache sync.
 """
 
 from __future__ import annotations
@@ -73,6 +74,7 @@ STRESS_CANARIES: tuple[tuple[str, str], ...] = (
 
 TIER1_CANARIES: tuple[tuple[str, str], ...] = NAMED_CANARIES + STRESS_CANARIES
 TIER2_DBS: tuple[str, ...] = ("sddb", "ltafdb", "edb")
+TIER3_DBS: tuple[str, ...] = ("mitdb", "incartdb", "edb", "ltafdb", "sddb", "ltdb", "qtdb")
 PARITY_CHECK_RECORDS: frozenset[tuple[str, str]] = frozenset(
     {("incartdb", "I28"), ("edb", "e1301"), ("sddb", "41"), ("ltafdb", "103"), ("ltdb", "14134")}
 )
@@ -396,7 +398,7 @@ def _evaluate_targets(
             db,
             hea,
             stream_threshold_mb=stream_threshold_mb,
-            multilead_consensus_if_6plus=(tier == 1),
+            multilead_consensus_if_6plus=(tier in (1, 3)),
             verify_parity=do_parity,
         )
         ec = evaluate_qrs_and_classification_ec57(
@@ -521,9 +523,9 @@ def _print_comparison(cur: dict[str, Any], base: dict[str, Any]) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Tier 1 / Tier 2 QRS ablation benchmark runner.")
-    parser.add_argument("--datasets-dir", default="/numbecho/repolaris_datasets")
-    parser.add_argument("--tier", type=int, choices=(1, 2), required=True)
+    parser = argparse.ArgumentParser(description="Tier 1 / Tier 2 / Tier 3 QRS ablation benchmark runner.")
+    parser.add_argument("--datasets-dir", default="repolaris_datasets")
+    parser.add_argument("--tier", type=int, choices=(1, 2, 3), required=True)
     parser.add_argument("--stream-threshold-mb", type=float, default=12.0)
     parser.add_argument("--learning-period-sec", type=float, default=300.0)
     parser.add_argument("--verify-parity", action="store_true")
@@ -535,8 +537,9 @@ def main() -> None:
     if args.tier == 1:
         targets = [(db, _find_record_hea(root, db, rec)) for db, rec in TIER1_CANARIES]
     else:
+        dbs_to_run = TIER2_DBS if args.tier == 2 else TIER3_DBS
         targets = []
-        for db in TIER2_DBS:
+        for db in dbs_to_run:
             for hea in sorted((root / db).rglob("*.hea")):
                 if hea.with_suffix(".atr").is_file():
                     targets.append((db, hea))

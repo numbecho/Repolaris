@@ -34,7 +34,7 @@ Evolved from **PyECG** (*Suárez-León et al., 2018; Universidad de Oriente / KU
 
 ---
 
-## Clinical Highlights (Repolaris 1.0.1)
+## Clinical Highlights (Repolaris 1.1.0)
 
 * **Vendor-Neutral Hospital & Holter Ingestion:** Open DICOM Waveform (`.dcm`/`.dicom`), HL7 Annotated ECG XML (`.xml`/`.aecg`), SCP-ECG (CEN EN 1064 `.scp`, including default Huffman `19999` and Section 5 reference beats), ISHNE 1.0 `.ecg`, Excorde 3C `.e3c`, EDF/EDF+ `.edf`/`.edf+`, PhysioNet WFDB `.hea`/`.dat`/`.mat`, `.pecg`, and `.csv`/`.txt`/`.npy` without proprietary vendor software.
 * **24h–48h Long-Term Holter Review:** Out-of-core `np.memmap` streaming processes multi-day Holter studies in overlapping chunks (direct bounded-memory streaming for `.pecg` and WFDB Format 16; other formats load into RAM before spilling to `np.memmap`) and aggregates 1-hour epochs (HR extrema, PVCs, PACs, couplets, VT runs, pauses $\ge 2.0\text{ s}$, and hourly AF burden) in the **`Holter Triage`** tab.

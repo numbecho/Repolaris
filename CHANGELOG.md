@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-14 — H2 QRS +P Release Gate (>= 99.0%) & PHI-Safe Crash Reporting
+
+### Added
+- **Chunk-Level Secondary-Lead Confirmation (`src/repolaris/detection/qrs.py`, `src/repolaris/detection/pipeline.py`):** Added optional `secondary_signal` confirmation (`fs`-invariant `60 ms` `(mV/s)^2` secondary energy envelope with per-2 s kurtosis/SNR health guard `s_kurt >= 1.5`, `s_snr >= 6.0`, high-rate VT trough fallback, and exact single-lead / dead-secondary fallback) forwarded inside existing 300 s chunks in `analyze_ecg_stream(..., lead="auto")` and 2–5 lead `analyze_ecg()` calls. Cleared all four Tier 3 AAMI EC57 release gates across 419 records in 7 databases (`mitdb`, `incartdb`, `edb`, `ltafdb`, `sddb`, `ltdb`, `qtdb`): **H1 Gross QRS Se = 99.552%** (`+0.132 pp` vs `v1.0.1`), **H2 Gross QRS +P = 99.214%** (`+0.758 pp` vs `v1.0.1`), **H4 Peak Post-GC RSS = 220.75 MB** (streaming max `203.99 MB`, `<= 512.0 MB`), and **H5 = 0 crashes**.
+- **PHI-Safe Crash Dialog, `faulthandler` Recovery & Bug Report Menu (`src/repolaris/app.py`, `src/repolaris/utils/crash_reporting.py`, `src/repolaris/i18n.py`, `tests/test_crash_reporting.py`):** Added localized PHI-safe crash/bug reporting dialog, native `faulthandler` crash dump recovery on startup, and `Help → Report a Bug` GitHub integration across all 5 locales.
+- **Milestone 2 QRS Forensics & Ablation Suite (`docs/benchmarks/m2_qrs_fp_forensics.md`, `docs/benchmarks/m2_qrs_ablation_log.md`, `scripts/run_qrs_ablation.py`, `scripts/profile_qrs_fp.py`):** Added bounded-memory Tier 1/2/3 EC57 ablation runner, Stage A FP forensics profiler, and full per-database Tier 3 scorecard.
+
+### Changed
+- **Documentation & Ambulatory Holter Scope (`README.md`, `ROADMAP.md`, `docs/dev/`, `docs/wiki/`, `wiki/`):** Scoped `README.md` to ambulatory Holter ECG recordings and synchronized `v1.1.0` documentation and clinical wiki parity (**237 passing pytest tests**).
+
 ## [1.0.1] - 2026-12-03 — Performance, Packaging, Pipeline, API/CLI & Virtual GUI Hardening
 
 ### Added

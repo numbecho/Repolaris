@@ -57,7 +57,7 @@ pip install -e ".[dev]"
 # Install Briefcase native installer packaging tools (see docs/dev/Packaging-and-CI-CD-Guide.md)
 pip install -e ".[packaging]"
 
-# Note: Running the full 229-test suite via pip requires gui, wfdb, and dev extras:
+# Note: Running the full 237-test suite via pip requires gui, wfdb, and dev extras:
 pip install -e ".[gui,wfdb,dev]"
 ```
 
@@ -65,10 +65,10 @@ pip install -e ".[gui,wfdb,dev]"
 
 ## 3. Verify Installation
 
-Run the **229-test** pytest suite to verify signal decoders, QTc formulas, autonomic modules, streaming buffers, plugin hooks, and PDF report generation:
+Run the **237-test** pytest suite to verify signal decoders, QTc formulas, autonomic modules, streaming buffers, plugin hooks, and PDF report generation:
 
 ```bash
-# Recommended: Full pytest suite (229 tests) + Ruff lint
+# Recommended: Full pytest suite (237 tests) + Ruff lint
 uv run ruff check src tests
 QT_QPA_PLATFORM=offscreen uv run pytest -v
 
@@ -79,7 +79,7 @@ QT_QPA_PLATFORM=offscreen pytest -v
 $env:QT_QPA_PLATFORM="offscreen"; uv run pytest -v
 ```
 
-*(Note: `QT_QPA_PLATFORM=offscreen` runs Qt widget tests without requiring an X11/Wayland display. `python3 -m unittest discover tests` executes only the 139 `unittest.TestCase` methods and skips 90 pytest-native tests; use `pytest` for full verification.)*
+*(Note: `QT_QPA_PLATFORM=offscreen` runs Qt widget tests without requiring an X11/Wayland display. `python3 -m unittest discover tests` executes only `unittest.TestCase` methods and skips pytest-native tests; use `pytest` for full verification.)*
 
 ---
 

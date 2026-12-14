@@ -1,4 +1,4 @@
-# Repolaris: Architecture & Complete API Reference (v1.0.1)
+# Repolaris: Architecture & Complete API Reference (v1.1.0)
 
 This document provides technical documentation for every module, class, and function call across the modernized Repolaris framework.
 
@@ -10,7 +10,7 @@ Repolaris is organized into decoupled layers so that signal conditioning, electr
 
 ```
 src/repolaris/
-├── __init__.py               # Package metadata (__version__ = "1.0.1") and public exports
+├── __init__.py               # Package metadata (__version__ = "1.1.0") and public exports
 ├── config.py                 # Clinical thresholds and signal processing parameters
 ├── plugins/ & weights/                # Thread-safe plugin registry (QRS, T-end, biomarkers, PVC support)
 ├── i18n.py                   # Multi-language localization (EN, ES, FR, DE, PT)
